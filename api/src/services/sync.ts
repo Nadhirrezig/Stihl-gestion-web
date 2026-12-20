@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { tx, query } from "../db/pool.js";
+import { pool, tx, type Db } from "../db/pool.js";
 import { DomainError } from "../domain/errors.js";
 import { MANUAL_TYPES, type MovementType } from "../domain/model.js";
 import { createArticleIn } from "./articles.js";
@@ -165,8 +165,9 @@ export async function push(actorId: number, body: SyncPushBody) {
 
 const TABLES: { name: string; columns: string }[] = [
   { name: "roles", columns: "id, name, is_admin, permissions, updated_at" },
-  // Empreintes PIN incluses : la tablette doit pouvoir connecter un utilisateur quand le réseau est coupé.
-  { name: "users", columns: "id, display_name, role_id, is_active, pin_hash, pin_salt, must_change_pin, updated_at" },
+  // Pas d'empreinte PIN : un PIN de 4 à 6 chiffres se devine hors ligne à partir de son empreinte.
+  // La connexion hors ligne demandera un appareil enregistré (à concevoir), pas un simple jeton utilisateur.
+  { name: "users", columns: "id, display_name, role_id, is_active, must_change_pin, updated_at" },
   { name: "categories", columns: "id, name, is_active, updated_at" },
   { name: "articles", columns: "id, reference, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path, is_active, created_at, updated_at, last_stock_movement_at, client_uuid" },
   { name: "barcodes", columns: "id, article_id, raw_value, normalized_value, symbology, created_at" },
@@ -182,10 +183,27 @@ const TABLES: { name: string; columns: string }[] = [
  * Rappeler avec le `cursor` renvoyé tant que `hasMore` est vrai.
  */
 export async function pull(since: number, limit = 2000) {
+  // Toutes les tables lues dans le même instantané : une écriture validée entre deux lectures
+  // ne peut pas faire avancer le curseur au-delà d'une ligne non renvoyée.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const result = await pullIn(client, since, limit);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function pullIn(db: Db, since: number, limit: number) {
   const pages: Record<string, any[]> = {};
   let cursor: number | null = null;
   for (const t of TABLES) {
-    const rows = await query(
+    const { rows } = await db.query(
       `SELECT ${t.columns}, row_version FROM ${t.name} WHERE row_version > $1 ORDER BY row_version LIMIT $2`,
       [since, limit],
     );

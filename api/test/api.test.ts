@@ -185,3 +185,21 @@ test("empreinte PIN identique à l'application Android (PBKDF2WithHmacSHA256, ve
   const { PinHasher } = await import("../src/domain/pin.js");
   assert.equal(PinHasher.hash("1234", "AAECAwQFBgcICQoLDA0ODw=="), "keoFm64DM6KWn8jM18d4Ud2kP1rblrruokamJM30iew=");
 });
+
+test("un compte désactivé perd l'accès immédiatement, et pull n'expose aucune empreinte PIN", async () => {
+  const roles = await call("GET", "/api/roles");
+  const operator = roles.body.find((r: any) => r.name === "Opérateur");
+  const u = await call("POST", "/api/users", { displayName: "Lina", roleId: operator.id, pin: "2468" });
+  const token = (await call("POST", "/api/auth/login", { userId: u.body.id, pin: "2468" }, "")).body.token;
+  assert.equal((await call("GET", "/api/articles", undefined, token)).status, 200);
+  await call("PATCH", `/api/users/${u.body.id}`, { displayName: "Lina", roleId: operator.id, isActive: false });
+  assert.equal((await call("GET", "/api/articles", undefined, token)).status, 401);
+  assert.equal((await call("GET", "/api/sync/pull?since=0", undefined, token)).status, 401);
+
+  const pulled = await call("GET", "/api/sync/pull?since=0");
+  assert.ok(pulled.body.changes.users.length > 0);
+  for (const user of pulled.body.changes.users) {
+    assert.equal(user.pin_hash, undefined);
+    assert.equal(user.pin_salt, undefined);
+  }
+});

@@ -16,7 +16,9 @@ Le mode hors ligne ne sert qu'en secours, quand le réseau est coupé.
 - Premier appel : `since=0`. Rappeler avec le `cursor` reçu tant que `hasMore` est vrai, puis garder le dernier curseur.
 - `changes` contient, par table, les lignes créées ou modifiées (avec leur `row_version`), et `deleted_rows`
   (codes-barres retirés, rôles supprimés) à effacer localement.
-- Les empreintes PIN (`pin_hash`, `pin_salt`) sont incluses pour permettre la connexion hors ligne (même format PBKDF2 que la tablette).
+- Les empreintes PIN ne sont **pas** envoyées : un PIN de 4 à 6 chiffres se devine hors ligne à partir de son empreinte.
+  La connexion hors ligne (si elle est voulue) passera par un enregistrement explicite de la tablette, à concevoir.
+- Toutes les tables sont lues dans un même instantané de la base : aucune ligne ne peut être sautée par le curseur.
 
 ## 2. Écrire hors ligne puis envoyer : `POST /api/sync/push`
 

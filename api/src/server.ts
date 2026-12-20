@@ -45,10 +45,15 @@ export async function buildServer() {
   app.decorate("authenticate", async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       await request.jwtVerify();
-      request.userId = Number(request.user.sub);
     } catch {
-      reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "Session expirée : reconnectez-vous." } });
+      return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "Session expirée : reconnectez-vous." } });
     }
+    // Un compte désactivé perd l'accès tout de suite, même avec un jeton encore valide.
+    const { rows } = await pool.query("SELECT is_active FROM users WHERE id = $1", [Number(request.user.sub)]);
+    if (!rows[0]?.is_active) {
+      return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "Compte désactivé : reconnectez-vous." } });
+    }
+    request.userId = Number(request.user.sub);
   });
 
   app.setErrorHandler((error: any, request, reply) => {
