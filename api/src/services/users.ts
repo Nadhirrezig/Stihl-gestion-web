@@ -5,6 +5,8 @@ import {
   ALL_PERMISSIONS,
   DEFAULT_ADMIN_PIN,
   DEFAULT_ROLES,
+  OFFLINE_ACCOUNT_NAME,
+  OFFLINE_ROLE,
   effectivePermissions,
   parsePermissions,
   Permissions,
@@ -27,6 +29,7 @@ function toRole(r: any) {
     id: r.id,
     name: r.name,
     isAdmin: r.is_admin,
+    isOffline: r.is_offline,
     permissions: r.is_admin ? ALL_PERMISSIONS : parsePermissions(r.permissions),
     userCount: r.user_count ?? undefined,
   };
@@ -39,6 +42,7 @@ function toUser(r: any) {
     isActive: r.is_active,
     hasPin: r.pin_hash != null,
     mustChangePin: r.must_change_pin,
+    isOfflineAccount: r.is_offline_account,
     lockedUntil: iso(r.locked_until),
     role: { id: r.role_id, name: r.role_name, isAdmin: r.is_admin },
     createdAt: iso(r.created_at),
@@ -46,7 +50,7 @@ function toUser(r: any) {
   };
 }
 
-const userSelect = `u.*, r.name AS role_name, r.is_admin FROM users u JOIN roles r ON r.id = u.role_id`;
+const userSelect = `u.*, r.name AS role_name, r.is_admin, r.is_offline FROM users u JOIN roles r ON r.id = u.role_id`;
 
 function withPin(pin: string) {
   const salt = PinHasher.newSalt();
@@ -75,7 +79,7 @@ export async function ensureDefaults() {
         ]);
       }
     }
-    const users = await db.query("SELECT count(*)::int AS n FROM users");
+    const users = await db.query("SELECT count(*)::int AS n FROM users WHERE NOT is_offline_account");
     if (users.rows[0].n === 0) {
       const admin = await db.query("SELECT id FROM roles WHERE is_admin ORDER BY id LIMIT 1");
       if (!admin.rows[0]) throw Errors.integrity("Rôle Administrateur introuvable.");
@@ -86,6 +90,26 @@ export async function ensureDefaults() {
         [admin.rows[0].id, hash, salt],
       );
     }
+    const offlineRole = await db.query("SELECT id FROM roles WHERE is_offline");
+    let offlineRoleId: number = offlineRole.rows[0]?.id;
+    if (!offlineRoleId) {
+      // Nom pris par un rôle créé à la main : suffixe pour rester unique.
+      const taken = (await db.query("SELECT 1 FROM roles WHERE normalized_name = $1", [Normalizer.nameKey(OFFLINE_ROLE.name)])).rows[0];
+      const name = taken ? `${OFFLINE_ROLE.name} (tablettes)` : OFFLINE_ROLE.name;
+      offlineRoleId = (await db.query(
+        "INSERT INTO roles(name, normalized_name, is_admin, is_offline, permissions) VALUES ($1, $2, FALSE, TRUE, $3) RETURNING id",
+        [name, Normalizer.nameKey(name), OFFLINE_ROLE.permissions],
+      )).rows[0].id;
+    }
+    if (!(await db.query("SELECT 1 FROM users WHERE is_offline_account")).rows[0]) {
+      const taken = (await db.query("SELECT 1 FROM users WHERE normalized_name = $1", [Normalizer.nameKey(OFFLINE_ACCOUNT_NAME)])).rows[0];
+      const name = taken ? `${OFFLINE_ACCOUNT_NAME} (tablettes)` : OFFLINE_ACCOUNT_NAME;
+      // Sans code PIN : le mode hors ligne reste indisponible tant que l'administrateur n'en a pas défini un.
+      await db.query(
+        "INSERT INTO users(display_name, normalized_name, role_id, is_offline_account) VALUES ($1, $2, $3, TRUE)",
+        [name, Normalizer.nameKey(name), offlineRoleId],
+      );
+    }
   });
 }
 
@@ -93,7 +117,7 @@ export async function ensureDefaults() {
 
 /** Comptes proposés sur l'écran de connexion (« touchez votre nom ») : actifs uniquement, sans aucune donnée sensible. */
 export async function loginDirectory() {
-  const rows = await query(`SELECT ${userSelect} WHERE u.is_active ORDER BY lower(u.display_name)`);
+  const rows = await query(`SELECT ${userSelect} WHERE u.is_active AND NOT u.is_offline_account ORDER BY lower(u.display_name)`);
   return rows.map((r) => ({ id: r.id, displayName: r.display_name, roleName: r.role_name, hasPin: r.pin_hash != null }));
 }
 
@@ -102,9 +126,16 @@ export type LoginResult =
   | { status: "WRONG_PIN"; remainingAttempts: number }
   | { status: "LOCKED"; lockedUntil: string }
   | { status: "DISABLED" }
-  | { status: "NO_PIN" };
+  | { status: "NO_PIN" }
+  | { status: "OFFLINE_ONLY" };
 
-export async function login(userId: number, pin: string): Promise<LoginResult> {
+/**
+ * [purpose] : « app » pour utiliser l'application ; « offline-sync » pour la tablette qui envoie,
+ * au retour du réseau, ce qui a été fait avec le compte hors ligne (seul usage permis à ce compte en ligne).
+ */
+export type LoginPurpose = "app" | "offline-sync";
+
+export async function login(userId: number, pin: string, purpose: LoginPurpose = "app"): Promise<LoginResult> {
   return tx(async (db) => {
     const { rows } = await db.query("SELECT * FROM users WHERE id = $1 FOR UPDATE", [userId]);
     const user = rows[0];
@@ -112,6 +143,8 @@ export async function login(userId: number, pin: string): Promise<LoginResult> {
     const now = Date.now();
     const lockedUntil: Date | null = user.locked_until;
     if (!user.is_active) return { status: "DISABLED" };
+    // Le compte hors ligne ne sert pas en ligne, et le jeton de synchronisation est réservé à ce compte.
+    if (user.is_offline_account !== (purpose === "offline-sync")) return { status: "OFFLINE_ONLY" };
     if (!user.pin_hash || !user.pin_salt) return { status: "NO_PIN" };
     if (lockedUntil && now < lockedUntil.getTime()) return { status: "LOCKED", lockedUntil: lockedUntil.toISOString() };
     if (PinHasher.matches(String(pin ?? ""), user.pin_salt, user.pin_hash)) {
@@ -166,7 +199,7 @@ export async function changeOwnPin(userId: number, currentPin: string | null | u
 
 export async function listUsers(actorId: number) {
   await requireActor(pool, actorId, "MANAGE_USERS");
-  const rows = await query(`SELECT ${userSelect} ORDER BY u.is_active DESC, lower(u.display_name)`);
+  const rows = await query(`SELECT ${userSelect} ORDER BY u.is_offline_account, u.is_active DESC, lower(u.display_name)`);
   return rows.map(toUser);
 }
 
@@ -180,8 +213,9 @@ export async function createUser(actorId: number, input: { displayName: string; 
     await requireActor(db, actorId, "MANAGE_USERS");
     const name = Validators.userName(input.displayName);
     await requireUniqueName(db, name, null);
-    const role = await db.query("SELECT id FROM roles WHERE id = $1", [input.roleId]);
+    const role = await db.query("SELECT id, is_offline FROM roles WHERE id = $1", [input.roleId]);
     if (!role.rows[0]) throw Errors.notFound("Rôle");
+    if (role.rows[0].is_offline) throw Errors.invalidState("Le rôle hors ligne est réservé au compte hors ligne partagé.");
     const { hash, salt } = withPin(Validators.pin(input.pin));
     const { rows } = await db.query(
       `INSERT INTO users(display_name, normalized_name, role_id, pin_hash, pin_salt) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
@@ -202,6 +236,13 @@ export async function updateUser(actorId: number, id: number, input: { displayNa
     const newRole = (await db.query("SELECT * FROM roles WHERE id = $1", [input.roleId])).rows[0];
     const oldRole = (await db.query("SELECT * FROM roles WHERE id = $1", [user.role_id])).rows[0];
     if (!newRole || !oldRole) throw Errors.notFound("Rôle");
+    if (user.is_offline_account) {
+      if (input.roleId !== user.role_id || name !== user.display_name) {
+        throw Errors.invalidState("Le compte hors ligne garde son nom et son rôle : seuls son code PIN et son activation se règlent.");
+      }
+    } else if (newRole.is_offline) {
+      throw Errors.invalidState("Le rôle hors ligne est réservé au compte hors ligne partagé.");
+    }
     if (id === actor.id) {
       if (!input.isActive) throw Errors.invalidState("Vous ne pouvez pas désactiver votre propre compte.");
       if (!newRole.is_admin) throw Errors.invalidState("Vous ne pouvez pas retirer le rôle Administrateur à votre propre compte.");
@@ -242,7 +283,7 @@ export async function setUserPin(actorId: number, id: number, pin: string) {
 export async function listRoles() {
   const rows = await query(
     `SELECT r.*, (SELECT count(*)::int FROM users u WHERE u.role_id = r.id) AS user_count
-       FROM roles r ORDER BY r.is_admin DESC, lower(r.name)`,
+       FROM roles r ORDER BY r.is_admin DESC, r.is_offline, lower(r.name)`,
   );
   return rows.map(toRole);
 }
@@ -271,6 +312,7 @@ export async function updateRole(actorId: number, id: number, input: { name: str
     const role = (await db.query("SELECT * FROM roles WHERE id = $1 FOR UPDATE", [id])).rows[0];
     if (!role) throw Errors.notFound("Rôle");
     if (role.is_admin) throw Errors.invalidState("Le rôle Administrateur a tous les droits et ne se modifie pas.");
+    if (role.is_offline) throw Errors.invalidState("Le rôle hors ligne est fixe : compter, entrées / sorties, créer des articles.");
     const name = Validators.roleName(input.name);
     await requireUniqueRoleName(db, name, id);
     const stored = parsePermissions(input.permissions ?? []);
@@ -289,10 +331,34 @@ export async function deleteRole(actorId: number, id: number) {
     const role = (await db.query("SELECT * FROM roles WHERE id = $1 FOR UPDATE", [id])).rows[0];
     if (!role) throw Errors.notFound("Rôle");
     if (role.is_admin) throw Errors.invalidState("Le rôle Administrateur ne peut pas être supprimé.");
+    if (role.is_offline) throw Errors.invalidState("Le rôle hors ligne ne peut pas être supprimé.");
     const count = (await db.query("SELECT count(*)::int AS n FROM users WHERE role_id = $1", [id])).rows[0].n;
     if (count > 0) {
       throw Errors.invalidState(`Le rôle « ${role.name} » est attribué à ${count} utilisateur(s) : changez d'abord leur rôle.`);
     }
     await db.query("DELETE FROM roles WHERE id = $1", [id]);
   });
+}
+
+/**
+ * Compte hors ligne pour les tablettes : seule empreinte PIN jamais envoyée hors du serveur
+ * (PIN volontairement partagé par toutes les tablettes, droits limités et rôle verrouillé).
+ */
+export async function offlineAccountForDevices(db: { query: Db["query"] }) {
+  const { rows } = await db.query(
+    `SELECT u.id, u.display_name, u.is_active, u.pin_hash, u.pin_salt, u.updated_at, u.row_version, r.permissions
+       FROM users u JOIN roles r ON r.id = u.role_id WHERE u.is_offline_account`,
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    displayName: r.display_name,
+    // Inutilisable tant qu'il est désactivé ou qu'aucun code PIN n'est défini.
+    enabled: r.is_active && r.pin_hash != null,
+    pinHash: r.is_active ? r.pin_hash : null,
+    pinSalt: r.is_active ? r.pin_salt : null,
+    permissions: parsePermissions(r.permissions),
+    updatedAt: iso(r.updated_at),
+  };
 }

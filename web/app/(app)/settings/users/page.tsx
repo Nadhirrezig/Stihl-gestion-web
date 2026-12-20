@@ -1,13 +1,13 @@
 "use client";
 
-import { KeyRound, Plus } from "lucide-react";
+import { KeyRound, Plus, WifiOff } from "lucide-react";
 import { useState } from "react";
-import { Button, ConfirmDialog, Loading, ScreenScaffold, SectionCard, Select, Switch, TextField } from "@/components/ui";
+import { Button, ConfirmDialog, Loading, MessageBanner, ScreenScaffold, SectionCard, Select, Switch, TextField } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useApi, useSession } from "@/lib/session";
 import type { Role, User } from "@/lib/types";
 
-type Draft = { id?: number; displayName: string; roleId: string; isActive: boolean; pin: string };
+type Draft = { id?: number; displayName: string; roleId: string; isActive: boolean; pin: string; offline?: boolean };
 
 /** Comptes (administrateur) : création, rôle, désactivation, nouveau code PIN (UsersScreen.kt). */
 export default function UsersPage() {
@@ -48,7 +48,9 @@ export default function UsersPage() {
     }
   };
 
-  const defaultRole = roles.data?.find((r) => !r.isAdmin)?.id ?? roles.data?.[0]?.id;
+  const defaultRole = roles.data?.find((r) => !r.isAdmin && !r.isOffline)?.id ?? roles.data?.[0]?.id;
+  const offline = users.data?.find((u) => u.isOfflineAccount);
+  const people = users.data?.filter((u) => !u.isOfflineAccount);
 
   return (
     <ScreenScaffold
@@ -56,12 +58,40 @@ export default function UsersPage() {
       back="/settings"
       actions={<Button icon={<Plus size={20} />} onClick={() => setDraft({ displayName: "", roleId: String(defaultRole ?? ""), isActive: true, pin: "" })}>Nouveau</Button>}
     >
-      {!users.data ? (
+      {offline && (
+        <SectionCard title="Compte hors ligne (tablettes)">
+          <span>
+            Compte partagé par toutes les tablettes, utilisable <b>seulement sans connexion</b> : compter un inventaire en cours,
+            entrées / sorties / retours, créer des articles. Tout est envoyé au serveur au retour de la connexion.
+          </span>
+          {!offline.hasPin && <MessageBanner kind="WARNING" text="Aucun code PIN : le mode hors ligne est indisponible sur les tablettes." />}
+          {!offline.isActive && <MessageBanner kind="WARNING" text="Compte désactivé : le mode hors ligne est indisponible sur les tablettes." />}
+          <div className="row">
+            <Button variant="secondary" icon={<KeyRound size={18} />} onClick={() => setPinFor(offline)}>
+              {offline.hasPin ? "Changer le code PIN hors ligne" : "Définir le code PIN hors ligne"}
+            </Button>
+            <Switch
+              label="Mode hors ligne autorisé"
+              checked={offline.isActive}
+              onChange={async (v) => {
+                try {
+                  await api(`/users/${offline.id}`, { method: "PATCH", body: { displayName: offline.displayName, roleId: offline.role.id, isActive: v } });
+                  await users.reload();
+                } catch (e) {
+                  notifyError(e);
+                }
+              }}
+            />
+          </div>
+          <span className="muted row"><WifiOff size={16} /> Les tablettes reçoivent ce code PIN à leur prochaine synchronisation.</span>
+        </SectionCard>
+      )}
+      {!people ? (
         <Loading />
       ) : (
         <SectionCard>
           <div className="list">
-            {users.data.map((u) => (
+            {people.map((u) => (
               <div key={u.id} className="list-item">
                 <button className="grow" style={{ textAlign: "left", border: 0, background: "none" }} onClick={() => setDraft({ id: u.id, displayName: u.displayName, roleId: String(u.role.id), isActive: u.isActive, pin: "" })}>
                   <div className="list-title">{u.displayName}</div>
@@ -78,7 +108,7 @@ export default function UsersPage() {
           <>
             <TextField label="Nom" value={draft.displayName} onChange={(v) => setDraft({ ...draft, displayName: v })} autoFocus />
             <Select label="Rôle" value={draft.roleId} onChange={(v) => setDraft({ ...draft, roleId: v })}>
-              {roles.data?.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              {roles.data?.filter((r) => !r.isOffline).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
             </Select>
             {draft.id ? (
               <Switch label="Compte actif" checked={draft.isActive} onChange={(v) => setDraft({ ...draft, isActive: v })} />

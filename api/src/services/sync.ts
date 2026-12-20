@@ -5,6 +5,7 @@ import { MANUAL_TYPES, type MovementType } from "../domain/model.js";
 import { createArticleIn } from "./articles.js";
 import { recordIn } from "./ledger.js";
 import { scanIn } from "./inventory.js";
+import { offlineAccountForDevices } from "./users.js";
 
 /**
  * Synchronisation de l'application Android.
@@ -164,10 +165,10 @@ export async function push(actorId: number, body: SyncPushBody) {
 // ---------------------------------------------------------------- Pull : changements depuis un curseur
 
 const TABLES: { name: string; columns: string }[] = [
-  { name: "roles", columns: "id, name, is_admin, permissions, updated_at" },
+  { name: "roles", columns: "id, name, is_admin, is_offline, permissions, updated_at" },
   // Pas d'empreinte PIN : un PIN de 4 à 6 chiffres se devine hors ligne à partir de son empreinte.
   // La connexion hors ligne demandera un appareil enregistré (à concevoir), pas un simple jeton utilisateur.
-  { name: "users", columns: "id, display_name, role_id, is_active, must_change_pin, updated_at" },
+  { name: "users", columns: "id, display_name, role_id, is_active, must_change_pin, is_offline_account, updated_at" },
   { name: "categories", columns: "id, name, is_active, updated_at" },
   { name: "articles", columns: "id, reference, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path, is_active, created_at, updated_at, last_stock_movement_at, client_uuid" },
   { name: "barcodes", columns: "id, article_id, raw_value, normalized_value, symbology, created_at" },
@@ -220,6 +221,8 @@ async function pullIn(db: Db, since: number, limit: number) {
     // Une table a été tronquée : les autres ne renvoient que jusqu'au même curseur (rien n'est sauté).
     for (const key of Object.keys(pages)) pages[key] = pages[key].filter((r) => r.row_version <= cursor!);
   }
-  return { cursor, hasMore, serverTime: new Date().toISOString(), changes: pages };
+  // Compte hors ligne partagé : seul compte dont l'empreinte PIN part sur les tablettes.
+  const offlineAccount = await offlineAccountForDevices(db);
+  return { cursor, hasMore, serverTime: new Date().toISOString(), offlineAccount, changes: pages };
 }
 

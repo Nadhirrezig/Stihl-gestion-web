@@ -19,14 +19,18 @@ export default function RolesPage() {
         <SectionCard>
           <div className="list">
             {data.map((r) => (
-              <Link key={r.id} href={r.isAdmin ? "#" : `/settings/roles/edit?roleId=${r.id}`} className="list-item">
+              <Link key={r.id} href={r.isAdmin || r.isOffline ? "#" : `/settings/roles/edit?roleId=${r.id}`} className="list-item">
                 <span className="grow">
                   <div className="list-title">{r.name}</div>
                   <div className="list-sub">
-                    {r.isAdmin ? "Tous les droits (non modifiable)" : `${r.permissions.length} droit(s)`} · {r.userCount ?? 0} utilisateur(s)
+                    {r.isAdmin
+                      ? "Tous les droits (non modifiable)"
+                      : r.isOffline
+                        ? "Compte hors ligne des tablettes : compter, entrées / sorties, créer des articles (non modifiable)"
+                        : `${r.permissions.length} droit(s)`} · {r.userCount ?? 0} utilisateur(s)
                   </div>
                 </span>
-                {r.isAdmin && <Lock size={18} />}
+                {(r.isAdmin || r.isOffline) && <Lock size={18} />}
               </Link>
             ))}
           </div>

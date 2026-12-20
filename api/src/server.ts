@@ -11,8 +11,8 @@ import { ensureDefaults } from "./services/users.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: { sub: string; deviceId?: string };
-    user: { sub: string; deviceId?: string };
+    payload: { sub: string; deviceId?: string; scope?: "offline-sync" };
+    user: { sub: string; deviceId?: string; scope?: "offline-sync" };
   }
 }
 declare module "fastify" {
@@ -23,6 +23,8 @@ declare module "fastify" {
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
 }
+
+const OFFLINE_SYNC_ROUTES = new Set(["POST /api/sync/push", "GET /api/sync/pull"]);
 
 /** Codes levés par les déclencheurs PostgreSQL (dernier rempart si une règle était contournée). */
 const INTEGRITY_MESSAGES: Record<string, string> = {
@@ -52,6 +54,12 @@ export async function buildServer() {
     const { rows } = await pool.query("SELECT is_active FROM users WHERE id = $1", [Number(request.user.sub)]);
     if (!rows[0]?.is_active) {
       return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "Compte désactivé : reconnectez-vous." } });
+    }
+    // Jeton du compte hors ligne : seulement pour envoyer / recevoir la synchronisation.
+    if (request.user.scope === "offline-sync" && !OFFLINE_SYNC_ROUTES.has(`${request.method} ${request.routeOptions.url}`)) {
+      return reply.code(403).send({
+        error: { code: "OFFLINE_ONLY", message: "Le compte hors ligne sert seulement sans connexion : connectez-vous avec votre compte." },
+      });
     }
     request.userId = Number(request.user.sub);
   });

@@ -38,16 +38,32 @@ export async function registerRoutes(app: FastifyInstance) {
   app.get("/api/auth/users", async () => users.loginDirectory());
 
   app.post("/api/auth/login", async (req, reply) => {
-    const body = z.object({ userId: id, pin: z.string(), deviceId: z.string().max(100).optional() }).parse(req.body);
-    const result = await users.login(body.userId, body.pin);
+    const body = z
+      .object({
+        userId: id,
+        pin: z.string(),
+        deviceId: z.string().max(100).optional(),
+        // « offline-sync » : la tablette envoie ce qui a été fait avec le compte hors ligne.
+        purpose: z.enum(["app", "offline-sync"]).default("app"),
+      })
+      .parse(req.body);
+    const result = await users.login(body.userId, body.pin, body.purpose);
     if (result.status !== "SUCCESS") {
       const messages = {
         WRONG_PIN: "Code PIN incorrect.",
         LOCKED: "Trop de codes faux : compte bloqué 30 secondes.",
         DISABLED: "Ce compte est désactivé.",
         NO_PIN: "Aucun code PIN défini pour ce compte : demandez à l'administrateur.",
+        OFFLINE_ONLY:
+          body.purpose === "app"
+            ? "Le compte hors ligne sert seulement sans connexion : connectez-vous avec votre compte."
+            : "Seul le compte hors ligne peut envoyer une synchronisation hors ligne.",
       } as const;
       return reply.code(401).send({ error: { code: result.status, message: messages[result.status], details: result } });
+    }
+    if (body.purpose === "offline-sync") {
+      const token = await reply.jwtSign({ sub: String(result.userId), deviceId: body.deviceId, scope: "offline-sync" }, { expiresIn: "15m" });
+      return { token, scope: "offline-sync" };
     }
     const token = await reply.jwtSign({ sub: String(result.userId), deviceId: body.deviceId });
     return { token, user: await users.me(result.userId) };

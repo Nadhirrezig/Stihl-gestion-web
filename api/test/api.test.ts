@@ -203,3 +203,54 @@ test("un compte désactivé perd l'accès immédiatement, et pull n'expose aucun
     assert.equal(user.pin_salt, undefined);
   }
 });
+
+test("compte hors ligne partagé : utilisable seulement pour la synchronisation, droits de base, seul PIN envoyé", async () => {
+  const usersList = await call("GET", "/api/users");
+  const offline = usersList.body.find((u: any) => u.isOfflineAccount);
+  assert.ok(offline, "compte hors ligne créé au démarrage");
+  assert.ok(!(await call("GET", "/api/auth/users", undefined, "")).body.some((u: any) => u.id === offline.id));
+
+  // Sans PIN : mode hors ligne indisponible.
+  assert.equal((await call("POST", "/api/auth/login", { userId: offline.id, pin: "9999", purpose: "offline-sync" }, "")).body.error.code, "NO_PIN");
+  assert.equal((await call("GET", "/api/sync/pull?since=0")).body.offlineAccount.enabled, false);
+  await call("POST", `/api/users/${offline.id}/pin`, { pin: "9999" });
+  const pulled = (await call("GET", "/api/sync/pull?since=0")).body;
+  assert.equal(pulled.offlineAccount.enabled, true);
+  assert.ok(pulled.offlineAccount.pinHash);
+  assert.deepEqual(pulled.offlineAccount.permissions.sort(), ["INVENTORY_COUNT", "MANAGE_ARTICLES", "STOCK_MOVEMENT"]);
+
+  // Refusé pour utiliser l'application en ligne ; un compte normal ne peut pas prendre le jeton hors ligne.
+  assert.equal((await call("POST", "/api/auth/login", { userId: offline.id, pin: "9999" }, "")).body.error.code, "OFFLINE_ONLY");
+  assert.equal((await call("POST", "/api/auth/login", { userId: 1, pin: "1234", purpose: "offline-sync" }, "")).body.error.code, "OFFLINE_ONLY");
+
+  const sync = await call("POST", "/api/auth/login", { userId: offline.id, pin: "9999", purpose: "offline-sync", deviceId: "tab-2" }, "");
+  assert.equal(sync.status, 200);
+  const t = sync.body.token;
+  assert.equal((await call("GET", "/api/articles", undefined, t)).status, 403);
+  assert.equal((await call("POST", "/api/inventory/sessions", {}, t)).status, 403);
+
+  const pushed = await call("POST", "/api/sync/push", {
+    deviceId: "tab-2",
+    operations: [
+      { opId: randomUUID(), type: "article.create", tempId: "tmp:x", data: { designation: "Ajout hors ligne", serialNumbers: ["OFF-1", "OFF-2"] } },
+      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:x", movementType: "STOCK_OUT", serialNumbers: ["OFF-2"], reason: "Correction", idempotencyKey: randomUUID() } },
+    ],
+  }, t);
+  assert.deepEqual(pushed.body.results.map((r: any) => r.status), ["APPLIED", "APPLIED"]);
+  const id = pushed.body.idMap["tmp:x"];
+  const history = await call("GET", `/api/movements?articleId=${id}`);
+  assert.ok(history.body.every((m: any) => m.actorName === offline.displayName));
+
+  // Rôle et compte verrouillés.
+  const roles = await call("GET", "/api/roles");
+  const offlineRole = roles.body.find((r: any) => r.isOffline);
+  assert.equal((await call("PATCH", `/api/roles/${offlineRole.id}`, { name: "X", permissions: [] })).body.error.code, "INVALID_STATE");
+  assert.equal((await call("DELETE", `/api/roles/${offlineRole.id}`)).body.error.code, "INVALID_STATE");
+  assert.equal((await call("POST", "/api/users", { displayName: "Intrus", roleId: offlineRole.id, pin: "1111" })).body.error.code, "INVALID_STATE");
+
+  // Désactivé : plus d'empreinte envoyée.
+  await call("PATCH", `/api/users/${offline.id}`, { displayName: offline.displayName, roleId: offlineRole.id, isActive: false });
+  const after = (await call("GET", "/api/sync/pull?since=0")).body.offlineAccount;
+  assert.equal(after.enabled, false);
+  assert.equal(after.pinHash, null);
+});

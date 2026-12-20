@@ -66,3 +66,14 @@ export const DEFAULT_ROLES = [
   { name: "Opérateur", isAdmin: false, permissions: OPERATOR },
 ];
 export const DEFAULT_ADMIN_PIN = "0000";
+
+/**
+ * Compte hors ligne partagé par toutes les tablettes (utilisable seulement sans connexion) :
+ * usage de base — compter un inventaire déjà ouvert, entrées / sorties / retours, créer des articles.
+ * Son rôle est verrouillé : ni modifiable, ni attribuable à un autre compte.
+ */
+export const OFFLINE_ROLE = {
+  name: "Hors ligne",
+  permissions: ["MANAGE_ARTICLES", "STOCK_MOVEMENT", "INVENTORY_COUNT"] as Permission[],
+};
+export const OFFLINE_ACCOUNT_NAME = "Compte hors ligne";

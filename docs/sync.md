@@ -16,9 +16,25 @@ Le mode hors ligne ne sert qu'en secours, quand le réseau est coupé.
 - Premier appel : `since=0`. Rappeler avec le `cursor` reçu tant que `hasMore` est vrai, puis garder le dernier curseur.
 - `changes` contient, par table, les lignes créées ou modifiées (avec leur `row_version`), et `deleted_rows`
   (codes-barres retirés, rôles supprimés) à effacer localement.
-- Les empreintes PIN ne sont **pas** envoyées : un PIN de 4 à 6 chiffres se devine hors ligne à partir de son empreinte.
-  La connexion hors ligne (si elle est voulue) passera par un enregistrement explicite de la tablette, à concevoir.
+- Les empreintes PIN des utilisateurs ne sont **jamais** envoyées (un PIN de 4 à 6 chiffres se devine à partir de son empreinte).
+  Seule exception : `offlineAccount` (voir ci-dessous).
 - Toutes les tables sont lues dans un même instantané de la base : aucune ligne ne peut être sautée par le curseur.
+
+## Compte hors ligne partagé
+
+Décision de nadhir : **un seul compte** sert hors ligne, le même pour toutes les tablettes, avec un seul code PIN
+(réglé par l'administrateur dans Paramètres → Utilisateurs).
+
+- Utilisable **uniquement sans connexion**. En ligne, chacun se connecte avec son propre compte ;
+  `POST /api/auth/login` refuse ce compte (`OFFLINE_ONLY`).
+- Droits fixes (rôle verrouillé « Hors ligne ») : compter dans un inventaire déjà ouvert, entrées / sorties / retours,
+  créer des articles. Tout le reste demande une connexion et un compte normal.
+- `pull` renvoie `offlineAccount` : `{ id, displayName, enabled, pinHash, pinSalt, permissions }`. `enabled` est faux
+  (et l'empreinte nulle) si le compte est désactivé ou sans PIN : la tablette n'autorise alors pas le mode hors ligne.
+- Au retour du réseau, la tablette obtient un jeton limité à la synchronisation :
+  `POST /api/auth/login { userId: <offlineAccount.id>, pin, purpose: "offline-sync", deviceId }` → jeton valable 15 min,
+  accepté **seulement** par `POST /api/sync/push` et `GET /api/sync/pull`. Les écritures sont enregistrées au nom de
+  « Compte hors ligne » avec le nom de la tablette (`deviceId`).
 
 ## 2. Écrire hors ligne puis envoyer : `POST /api/sync/push`
 
@@ -64,5 +80,5 @@ Réponse : un résultat par opération, dans l'ordre.
 
 ## Limites voulues (à valider)
 
-- Un inventaire se **démarre, se termine et se valide en ligne** ; hors ligne on peut seulement scanner dans une session déjà ouverte.
-- Génération de codes-barres internes, gestion des comptes, rôles et catégories : en ligne uniquement.
+- Un inventaire se **démarre, se termine et se valide en ligne** ; hors ligne on peut seulement compter dans une session déjà ouverte.
+- Contrepassation, génération de codes-barres, comptes, rôles et catégories : en ligne uniquement.

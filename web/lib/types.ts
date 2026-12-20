@@ -113,12 +113,13 @@ export type ScanOutcome = {
   selectsArticle: boolean;
 };
 
-export type Role = { id: number; name: string; isAdmin: boolean; permissions: Permission[]; userCount?: number };
+export type Role = { id: number; name: string; isAdmin: boolean; isOffline: boolean; permissions: Permission[]; userCount?: number };
 export type User = {
   id: number;
   displayName: string;
   isActive: boolean;
   hasPin: boolean;
+  isOfflineAccount: boolean;
   lockedUntil: string | null;
   role: { id: number; name: string; isAdmin: boolean };
 };
