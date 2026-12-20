@@ -1,0 +1,49 @@
+# Gestion Inventaire — serveur central.
+#   cp .env.example .env   (puis changez les mots de passe)
+#   docker compose up -d --build
+# Web : http://<serveur>:3000   ·   API (tablettes Android) : http://<serveur>:4000/api
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-stihl}
+      POSTGRES_USER: ${POSTGRES_USER:-stihl}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définissez POSTGRES_PASSWORD dans .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-stihl}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-stihl}
+      JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}
+      TOKEN_TTL: ${TOKEN_TTL:-12h}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      PORT: 4000
+    # Exposé pour l'application Android ; le site web passe par le réseau interne.
+    ports:
+      - "${API_PORT:-4000}:4000"
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_URL: http://api:4000
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+
+volumes:
+  db-data:

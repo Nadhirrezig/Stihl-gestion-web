@@ -1,0 +1,187 @@
+/**
+ * Scénario complet contre une vraie base PostgreSQL (DATABASE_URL, base jetable : elle est vidée).
+ *   DATABASE_URL=postgres://… npm test
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, test } from "node:test";
+
+process.env.NODE_ENV = "test";
+const { pool } = await import("../src/db/pool.js");
+const { migrate } = await import("../src/db/migrate.js");
+const { ensureDefaults } = await import("../src/services/users.js");
+const { buildServer } = await import("../src/server.js");
+
+let app: Awaited<ReturnType<typeof buildServer>>;
+let admin = "";
+
+async function call(method: string, url: string, body?: unknown, token = admin) {
+  const res = await app.inject({
+    method: method as any,
+    url,
+    payload: body as any,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+  return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
+}
+
+before(async () => {
+  await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  await migrate();
+  await ensureDefaults();
+  app = await buildServer();
+  const login = await call("POST", "/api/auth/login", { userId: 1, pin: "0000" }, "");
+  assert.equal(login.status, 200);
+  assert.equal(login.body.user.mustChangePin, true);
+  admin = login.body.token;
+  const changed = await call("POST", "/api/auth/change-pin", { newPin: "1234" });
+  assert.equal(changed.status, 200);
+});
+
+after(async () => {
+  await app?.close();
+  await pool.end();
+});
+
+test("connexion : PIN faux, blocage après 5 essais, pas d'accès sans jeton", async () => {
+  const roles = await call("GET", "/api/roles");
+  const operator = roles.body.find((r: any) => r.name === "Opérateur");
+  const created = await call("POST", "/api/users", { displayName: "Karim", roleId: operator.id, pin: "4321" });
+  assert.equal(created.status, 201);
+  for (let i = 0; i < 4; i++) {
+    const r = await call("POST", "/api/auth/login", { userId: created.body.id, pin: "0000" }, "");
+    assert.equal(r.body.error.code, "WRONG_PIN");
+  }
+  const locked = await call("POST", "/api/auth/login", { userId: created.body.id, pin: "0000" }, "");
+  assert.equal(locked.body.error.code, "LOCKED");
+  assert.equal((await call("GET", "/api/articles", undefined, "")).status, 401);
+});
+
+test("droits : un opérateur ne peut ni gérer les comptes ni démarrer un inventaire", async () => {
+  const roles = await call("GET", "/api/roles");
+  const operator = roles.body.find((r: any) => r.name === "Opérateur");
+  const u = await call("POST", "/api/users", { displayName: "Sami", roleId: operator.id, pin: "5555" });
+  const token = (await call("POST", "/api/auth/login", { userId: u.body.id, pin: "5555" }, "")).body.token;
+  assert.equal((await call("GET", "/api/users", undefined, token)).status, 403);
+  const start = await call("POST", "/api/inventory/sessions", {}, token);
+  assert.equal(start.status, 403);
+  assert.match(start.body.error.message, /démarrer un inventaire/);
+});
+
+test("article, mouvements, idempotence, stock jamais négatif, contrepassation", async () => {
+  const cat = await call("POST", "/api/categories", { name: "Filtres" });
+  const art = await call("POST", "/api/articles", {
+    designation: "Filtre à air",
+    categoryId: cat.body.id,
+    minimumQuantity: 1,
+    barcode: "0000000000048",
+    serialNumbers: ["FA-001", "FA-002", "FA-003"],
+  });
+  assert.equal(art.status, 201);
+  assert.match(art.body.reference, /^ART-\d{6}$/);
+  const articleId = art.body.id;
+
+  const key = randomUUID();
+  const out = await call("POST", "/api/movements", { articleId, type: "STOCK_OUT", serialNumbers: ["fa-001", "FA-002"], reason: "Vente", idempotencyKey: key });
+  assert.equal(out.status, 201);
+  assert.equal(out.body.balanceAfter, 1);
+  const replay = await call("POST", "/api/movements", { articleId, type: "STOCK_OUT", serialNumbers: ["FA-001", "FA-002"], reason: "Vente", idempotencyKey: key });
+  assert.equal(replay.body.replayed, true);
+  assert.equal((await call("GET", `/api/articles/${articleId}`)).body.currentQuantity, 1);
+
+  const noReason = await call("POST", "/api/movements", { articleId, type: "STOCK_OUT", serialNumbers: ["FA-003"], idempotencyKey: randomUUID() });
+  assert.equal(noReason.body.error.message, "Le motif est obligatoire pour cette opération.");
+  const notInStock = await call("POST", "/api/movements", { articleId, type: "STOCK_OUT", serialNumbers: ["FA-001"], reason: "x", idempotencyKey: randomUUID() });
+  assert.equal(notInStock.body.error.code, "SERIAL_STATE");
+  const barcodeAsSerial = await call("POST", "/api/movements", { articleId, type: "STOCK_IN", serialNumbers: ["0000000000048"], idempotencyKey: randomUUID() });
+  assert.match(barcodeAsSerial.body.error.message, /code-barres de l'article/);
+
+  const history = await call("GET", `/api/movements?articleId=${articleId}`);
+  const lastOut = history.body.find((m: any) => m.type === "STOCK_OUT");
+  const rev = await call("POST", `/api/movements/${lastOut.id}/reverse`, { reason: "Erreur", idempotencyKey: randomUUID() });
+  assert.equal(rev.status, 201);
+  const again = await call("POST", `/api/movements/${lastOut.id}/reverse`, { reason: "Erreur", idempotencyKey: randomUUID() });
+  assert.equal(again.body.error.code, "ALREADY_REVERSED");
+
+  const archive = await call("POST", `/api/articles/${articleId}/archive`, { archived: true });
+  assert.equal(archive.body.error.code, "INVALID_STATE");
+  assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
+});
+
+test("la base refuse elle-même de modifier ou supprimer le registre", async () => {
+  await assert.rejects(pool.query("UPDATE stock_movements SET quantity = 5"), /MOUVEMENT_IMMUABLE/);
+  await assert.rejects(pool.query("DELETE FROM stock_movements"), /MOUVEMENT_IMMUABLE/);
+  await assert.rejects(pool.query("DELETE FROM articles"), /ARCHIVER_AU_LIEU_DE_SUPPRIMER/);
+  await assert.rejects(pool.query("UPDATE articles SET reference = 'X'"), /REFERENCE_IMMUABLE/);
+});
+
+test("inventaire : bloque les mouvements, compte par n° de série, validation atomique", async () => {
+  const art = await call("POST", "/api/articles", { designation: "Chaîne 3/8", minimumQuantity: 0, barcode: "CH-38", serialNumbers: ["C1", "C2", "C3"] });
+  const start = await call("POST", "/api/inventory/sessions", { notes: "Annuel" });
+  assert.equal(start.status, 201);
+  const sid = start.body.id;
+  assert.match((await call("GET", `/api/inventory/sessions/${sid}`)).body.reference, /^INV-\d{5}$/);
+  assert.equal((await call("POST", "/api/inventory/sessions", {})).body.error.code, "INVALID_STATE");
+
+  const blocked = await call("POST", "/api/movements", { articleId: art.body.id, type: "STOCK_IN", serialNumbers: ["C9"], idempotencyKey: randomUUID() });
+  assert.equal(blocked.body.error.code, "INVENTORY_IN_PROGRESS");
+
+  const scan = (code: string, currentArticleId?: number) =>
+    call("POST", `/api/inventory/sessions/${sid}/scan`, { code, currentArticleId, eventUuid: randomUUID() });
+  const sel = await scan("CH-38");
+  assert.equal(sel.body.result, "ARTICLE_SELECTED");
+  assert.equal((await scan("C1", art.body.id)).body.result, "ACCEPTED");
+  assert.equal((await scan("C1", art.body.id)).body.result, "DUPLICATE_SERIAL");
+  assert.equal((await scan("C2", art.body.id)).body.countedQuantity, 2);
+  assert.equal((await scan("INCONNU", art.body.id)).body.result, "UNKNOWN_CODE");
+  const undo = await call("POST", `/api/inventory/sessions/${sid}/undo`);
+  assert.equal(undo.body.result, "UNDO");
+  assert.equal(undo.body.countedQuantity, 1);
+
+  assert.equal((await call("POST", `/api/inventory/sessions/${sid}/post`, {})).body.error.code, "INVALID_STATE");
+  await call("POST", `/api/inventory/sessions/${sid}/finish`);
+  const posted = await call("POST", `/api/inventory/sessions/${sid}/post`, { includeUncountedAsZero: false });
+  assert.equal(posted.body.adjustments, 2); // C2 (annulé) et C3 non retrouvés
+  assert.equal((await call("POST", `/api/inventory/sessions/${sid}/post`, {})).body.alreadyPosted, true);
+  assert.equal((await call("GET", `/api/articles/${art.body.id}`)).body.currentQuantity, 1);
+  assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
+});
+
+test("synchronisation : identifiants temporaires remplacés par le serveur, renvoi sans doublon", async () => {
+  const ops = {
+    deviceId: "tablette-1",
+    operations: [
+      { opId: randomUUID(), type: "article.create", tempId: "tmp:a1", data: { designation: "Créé hors ligne", serialNumbers: ["HL-1", "HL-2"] } },
+      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:a1", movementType: "STOCK_OUT", serialNumbers: ["HL-1"], reason: "Atelier", idempotencyKey: randomUUID() } },
+      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:a1", movementType: "STOCK_OUT", serialNumbers: ["HL-1"], reason: "Doublon", idempotencyKey: randomUUID() } },
+      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:inconnu", movementType: "STOCK_IN", serialNumbers: ["Z"], idempotencyKey: randomUUID() } },
+    ],
+  };
+  const first = await call("POST", "/api/sync/push", ops);
+  assert.equal(first.status, 200);
+  const [create, move, dup, orphan] = first.body.results;
+  assert.equal(create.status, "APPLIED");
+  assert.match(create.mapping.reference, /^ART-\d{6}$/);
+  assert.equal(move.status, "APPLIED");
+  assert.equal(dup.status, "REJECTED");
+  assert.equal(dup.error.code, "SERIAL_STATE");
+  assert.equal(orphan.error.code, "DEPENDENCY_FAILED");
+
+  const second = await call("POST", "/api/sync/push", ops);
+  assert.equal(second.body.results[0].status, "DUPLICATE");
+  assert.equal(second.body.results[0].mapping.id, create.mapping.id);
+  assert.equal(second.body.results[1].status, "DUPLICATE");
+  assert.equal((await call("GET", `/api/articles/${create.mapping.id}`)).body.currentQuantity, 1);
+
+  const all = await call("GET", "/api/sync/pull?since=0");
+  assert.ok(all.body.changes.articles.some((a: any) => a.id === create.mapping.id));
+  const paged = await call("GET", "/api/sync/pull?since=0&limit=2");
+  assert.equal(paged.body.hasMore, true);
+  const none = await call("GET", `/api/sync/pull?since=${all.body.cursor}`);
+  assert.equal(Object.values(none.body.changes).flat().length, 0);
+});
+
+test("empreinte PIN identique à l'application Android (PBKDF2WithHmacSHA256, vecteur calculé en Java)", async () => {
+  const { PinHasher } = await import("../src/domain/pin.js");
+  assert.equal(PinHasher.hash("1234", "AAECAwQFBgcICQoLDA0ODw=="), "keoFm64DM6KWn8jM18d4Ud2kP1rblrruokamJM30iew=");
+});

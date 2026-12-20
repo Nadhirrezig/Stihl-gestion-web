@@ -1,0 +1,278 @@
+import { tx, query, type Db } from "../db/pool.js";
+import { EAN13_SYMBOLOGY, internalEan13 } from "../domain/ean13.js";
+import { Errors } from "../domain/errors.js";
+import { articleReference } from "../domain/model.js";
+import { escapeLike, Normalizer } from "../domain/normalizer.js";
+import { Validators } from "../domain/validators.js";
+import { requireActor } from "./actors.js";
+import { requireActiveCategory } from "./categories.js";
+import { postMovement, requireSerialNotArticleCode } from "./ledger.js";
+import { articleSelect, toArticle, toSerial } from "./mappers.js";
+
+/** Fiches articles (reprise de ArticleRepository.kt). */
+
+export type ArticleFilter = { q?: string; includeArchived?: boolean; categoryId?: number };
+
+/** Recherche par désignation, référence, code-barres ou n° de série. */
+export async function listArticles(filter: ArticleFilter) {
+  const params: unknown[] = [];
+  const where: string[] = [];
+  if (!filter.includeArchived) where.push("a.is_active");
+  if (filter.categoryId) {
+    params.push(filter.categoryId);
+    where.push(`a.category_id = $${params.length}`);
+  }
+  const text = (filter.q ?? "").trim();
+  if (text) {
+    params.push(`%${escapeLike(text)}%`);
+    const p = `$${params.length}`;
+    params.push(`%${escapeLike(Normalizer.code(text))}%`);
+    const c = `$${params.length}`;
+    where.push(`(a.designation ILIKE ${p} OR a.reference ILIKE ${p} OR b.normalized_value LIKE ${c}
+      OR EXISTS (SELECT 1 FROM serial_numbers s WHERE s.article_id = a.id AND s.normalized_value LIKE ${c}))`);
+  }
+  const rows = await query(
+    `SELECT ${articleSelect} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY lower(a.designation), a.id LIMIT 1000`,
+    params,
+  );
+  return rows.map(toArticle);
+}
+
+export async function getArticle(id: number) {
+  const row = (await query(`SELECT ${articleSelect} WHERE a.id = $1`, [id]))[0];
+  if (!row) throw Errors.notFound("Article");
+  const serials = await query("SELECT * FROM serial_numbers WHERE article_id = $1 ORDER BY status, normalized_value", [id]);
+  return { ...toArticle(row), serials: serials.map(toSerial) };
+}
+
+/** Alertes calculées sur le stock officiel validé uniquement. */
+export async function alerts() {
+  const rows = await query(
+    `SELECT ${articleSelect} WHERE a.is_active AND (a.current_quantity = 0 OR a.current_quantity <= a.minimum_quantity)
+      ORDER BY a.current_quantity, lower(a.designation)`,
+  );
+  return rows.map(toArticle);
+}
+
+export async function metrics() {
+  const r = (await query(`
+    SELECT count(*)::int AS active_count,
+           COALESCE(sum(current_quantity), 0)::int AS total_quantity,
+           count(*) FILTER (WHERE current_quantity > 0 AND current_quantity <= minimum_quantity)::int AS low_count,
+           count(*) FILTER (WHERE current_quantity = 0)::int AS out_count
+      FROM articles WHERE is_active`))[0];
+  return { activeArticles: r.active_count, totalQuantity: r.total_quantity, lowStockCount: r.low_count, outOfStockCount: r.out_count };
+}
+
+export type NewArticleInput = {
+  designation: string;
+  categoryId?: number | null;
+  minimumQuantity: number;
+  barcode?: string | null;
+  serialNumbers: string[];
+  imagePath?: string | null;
+  /** Création hors ligne : UUID choisi par la tablette, rejouer la création ne crée pas de doublon. */
+  clientUuid?: string | null;
+  deviceId?: string | null;
+  clientCreatedAt?: string | null;
+};
+
+async function ensureBarcodeFree(db: Db, raw: string, normalized: string) {
+  const owner = (await db.query(
+    "SELECT a.reference FROM barcodes b JOIN articles a ON a.id = b.article_id WHERE b.normalized_value = $1",
+    [normalized],
+  )).rows[0];
+  if (owner) throw Errors.invalidState(`Le code-barres ${raw} est déjà associé à l'article ${owner.reference}.`);
+  const serial = (await db.query(
+    "SELECT a.reference FROM serial_numbers s JOIN articles a ON a.id = s.article_id WHERE s.normalized_value = $1 LIMIT 1",
+    [normalized],
+  )).rows[0];
+  if (serial) throw Errors.invalidState(`« ${raw} » est un n° de série de l'article ${serial.reference} : ce n'est pas un code-barres.`);
+}
+
+/**
+ * Création atomique : article + code-barres (au plus un) + n° de série + un mouvement OPENING_BALANCE
+ * par n° de série. La référence ART-000001 est attribuée ici, par le serveur uniquement.
+ */
+export async function createArticleIn(db: Db, actorId: number, input: NewArticleInput): Promise<{ id: number; reference: string; replayed: boolean }> {
+  if (input.clientUuid) {
+    const existing = (await db.query("SELECT id, reference FROM articles WHERE client_uuid = $1", [input.clientUuid])).rows[0];
+    if (existing) return { id: existing.id, reference: existing.reference, replayed: true };
+  }
+  const actor = await requireActor(db, actorId, "MANAGE_ARTICLES");
+  const designation = Validators.designation(input.designation);
+  const minimum = Validators.nonNegativeQuantity(input.minimumQuantity ?? 0, "Le stock minimum");
+  if (input.categoryId) await requireActiveCategory(db, input.categoryId);
+  const barcode = input.barcode && input.barcode.trim() ? Validators.barcode(input.barcode) : null;
+  if (barcode) await ensureBarcodeFree(db, barcode.raw, barcode.normalized);
+  const serials = Validators.serialList(input.serialNumbers ?? []);
+  for (const { raw, normalized } of serials) {
+    if (barcode && normalized === barcode.normalized) {
+      throw Errors.validation(`« ${raw} » est le code-barres de l'article : ce n'est pas un n° de série.`);
+    }
+    await requireSerialNotArticleCode(db, raw, normalized);
+  }
+
+  const seq = (await db.query("SELECT nextval('article_ref_seq')::int AS n")).rows[0].n;
+  const reference = articleReference(seq);
+  const { rows } = await db.query(
+    `INSERT INTO articles(reference, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path,
+                          client_uuid, device_id)
+     VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8) RETURNING id`,
+    [reference, designation, input.categoryId ?? null, serials.length, minimum, input.imagePath ?? null, input.clientUuid ?? null, input.deviceId ?? null],
+  );
+  const articleId: number = rows[0].id;
+  if (barcode) {
+    await db.query("INSERT INTO barcodes(article_id, raw_value, normalized_value) VALUES ($1,$2,$3)", [articleId, barcode.raw, barcode.normalized]);
+  }
+  for (const { raw, normalized } of serials) {
+    const serialId = (await db.query(
+      "INSERT INTO serial_numbers(article_id, raw_value, normalized_value, status) VALUES ($1,$2,$3,'IN_STOCK') RETURNING id",
+      [articleId, raw, normalized],
+    )).rows[0].id;
+    await postMovement(db, {
+      articleId,
+      type: "OPENING_BALANCE",
+      quantity: 1,
+      delta: 1,
+      actorId: actor.id,
+      reason: "Création de la fiche",
+      referenceDocument: null,
+      serialNumberId: serialId,
+      idempotencyKey: `OPEN-${articleId}-S${serialId}`,
+      deviceId: input.deviceId,
+      clientCreatedAt: input.clientCreatedAt,
+    });
+  }
+  return { id: articleId, reference, replayed: false };
+}
+
+export const createArticle = (actorId: number, input: NewArticleInput) => tx((db) => createArticleIn(db, actorId, input));
+
+/** Informations descriptives uniquement : la quantité ne se modifie jamais ici. */
+export async function updateArticle(
+  actorId: number,
+  id: number,
+  input: { designation: string; categoryId?: number | null; minimumQuantity: number; imagePath?: string | null },
+) {
+  await tx(async (db) => {
+    await requireActor(db, actorId, "MANAGE_ARTICLES");
+    const current = (await db.query("SELECT * FROM articles WHERE id = $1 FOR UPDATE", [id])).rows[0];
+    if (!current) throw Errors.notFound("Article");
+    const designation = Validators.designation(input.designation);
+    const minimum = Validators.nonNegativeQuantity(input.minimumQuantity, "Le stock minimum");
+    const categoryId = input.categoryId ?? null;
+    if (categoryId && categoryId !== current.category_id) await requireActiveCategory(db, categoryId);
+    const imagePath = input.imagePath === undefined ? current.image_path : input.imagePath;
+    const changed = designation !== current.designation || categoryId !== current.category_id ||
+      minimum !== current.minimum_quantity || imagePath !== current.image_path;
+    if (changed) {
+      await db.query(
+        "UPDATE articles SET designation = $2, category_id = $3, minimum_quantity = $4, image_path = $5, updated_at = now() WHERE id = $1",
+        [id, designation, categoryId, minimum, imagePath],
+      );
+    }
+  });
+}
+
+/** Archivage (jamais de suppression). Refusé si l'article a encore du stock. */
+export async function setArchived(actorId: number, id: number, archived: boolean) {
+  await tx(async (db) => {
+    await requireActor(db, actorId, "ARCHIVE_ARTICLES");
+    const article = (await db.query("SELECT * FROM articles WHERE id = $1 FOR UPDATE", [id])).rows[0];
+    if (!article) throw Errors.notFound("Article");
+    if (archived && article.current_quantity > 0) {
+      throw Errors.invalidState(
+        `Impossible d'archiver un article encore en stock (${article.current_quantity}). Enregistrez d'abord une sortie ou un ajustement.`,
+      );
+    }
+    if (article.is_active === !archived) return;
+    await db.query("UPDATE articles SET is_active = $2, updated_at = now() WHERE id = $1", [id, !archived]);
+  });
+}
+
+/** Associe le code-barres de l'article : refusé s'il en a déjà un (un seul code par article). */
+export async function addBarcode(actorId: number, articleId: number, raw: string) {
+  return tx(async (db) => {
+    await requireActor(db, actorId, "MANAGE_ARTICLES");
+    const article = (await db.query("SELECT id FROM articles WHERE id = $1 FOR UPDATE", [articleId])).rows[0];
+    if (!article) throw Errors.notFound("Article");
+    const existing = (await db.query("SELECT raw_value FROM barcodes WHERE article_id = $1", [articleId])).rows[0];
+    if (existing) {
+      throw Errors.invalidState(
+        `Cet article a déjà un code-barres (${existing.raw_value}) : un seul code par article. Retirez-le avant d'en associer un autre.`,
+      );
+    }
+    const code = Validators.barcode(raw);
+    await ensureBarcodeFree(db, code.raw, code.normalized);
+    const { rows } = await db.query("INSERT INTO barcodes(article_id, raw_value, normalized_value) VALUES ($1,$2,$3) RETURNING id", [
+      articleId,
+      code.raw,
+      code.normalized,
+    ]);
+    return rows[0].id as number;
+  });
+}
+
+export async function removeBarcode(actorId: number, barcodeId: number) {
+  await tx(async (db) => {
+    await requireActor(db, actorId, "MANAGE_ARTICLES");
+    const barcode = (await db.query("SELECT id FROM barcodes WHERE id = $1 FOR UPDATE", [barcodeId])).rows[0];
+    if (!barcode) throw Errors.notFound("Code-barres");
+    if ((await db.query("SELECT 1 FROM inventory_scan_events WHERE barcode_id = $1 LIMIT 1", [barcodeId])).rows[0]) {
+      throw Errors.invalidState("Ce code a déjà servi lors d'un inventaire : il est conservé pour la traçabilité.");
+    }
+    await db.query("DELETE FROM barcodes WHERE id = $1", [barcodeId]);
+  });
+}
+
+/**
+ * Attribue en une transaction un code EAN-13 interne (préfixe 2) à chaque article actif sans code-barres.
+ * Le code dérive de l'identifiant serveur de l'article ; s'il est pris, le préfixe suivant (21…29) est essayé.
+ */
+export async function generateMissingBarcodes(actorId: number) {
+  return tx(async (db) => {
+    await requireActor(db, actorId, "MANAGE_ARTICLES");
+    const articles = (await db.query(
+      `SELECT a.id, a.reference, a.designation FROM articles a
+        WHERE a.is_active AND NOT EXISTS (SELECT 1 FROM barcodes b WHERE b.article_id = a.id)
+        ORDER BY lower(a.designation) FOR UPDATE OF a`,
+    )).rows;
+    const generated: { articleId: number; reference: string; designation: string; code: string }[] = [];
+    for (const a of articles) {
+      let code: string | null = null;
+      for (let prefix = 20; prefix <= 29 && !code; prefix++) {
+        const candidate = internalEan13(prefix, a.id);
+        const taken = (await db.query(
+          `SELECT 1 WHERE EXISTS (SELECT 1 FROM barcodes WHERE normalized_value = $1)
+              OR EXISTS (SELECT 1 FROM serial_numbers WHERE normalized_value = $1)
+              OR EXISTS (SELECT 1 FROM articles WHERE upper(reference) = $1)`,
+          [candidate],
+        )).rows[0];
+        if (!taken) code = candidate;
+      }
+      if (!code) throw Errors.invalidState(`Aucun code-barres libre pour l'article ${a.reference} : attribuez-lui un code à la main.`);
+      await db.query("INSERT INTO barcodes(article_id, raw_value, normalized_value, symbology) VALUES ($1,$2,$2,$3)", [a.id, code, EAN13_SYMBOLOGY]);
+      generated.push({ articleId: a.id, reference: a.reference, designation: a.designation, code });
+    }
+    return generated;
+  });
+}
+
+/** Identifie un code : code-barres, puis référence interne, puis n° de série. */
+export async function lookup(raw: string) {
+  const normalized = Normalizer.code(raw ?? "");
+  if (!normalized) return { status: "UNKNOWN" as const, rawValue: raw, matches: [] };
+  const matches: { article: ReturnType<typeof toArticle>; matchedBy: string; serial?: ReturnType<typeof toSerial> }[] = [];
+  const byBarcode = (await query(`SELECT ${articleSelect} WHERE b.normalized_value = $1`, [normalized]))[0];
+  if (byBarcode) matches.push({ article: toArticle(byBarcode), matchedBy: "Code-barres" });
+  const byRef = (await query(`SELECT ${articleSelect} WHERE upper(a.reference) = $1`, [normalized]))[0];
+  if (byRef && !matches.some((m) => m.article.id === byRef.id)) matches.push({ article: toArticle(byRef), matchedBy: "Référence" });
+  const serials = await query("SELECT * FROM serial_numbers WHERE normalized_value = $1", [normalized]);
+  for (const s of serials) {
+    const row = (await query(`SELECT ${articleSelect} WHERE a.id = $1`, [s.article_id]))[0];
+    if (row) matches.push({ article: toArticle(row), matchedBy: "N° de série", serial: toSerial(s) });
+  }
+  const status = matches.length === 0 ? "UNKNOWN" : matches.length === 1 ? "FOUND" : "MULTIPLE";
+  return { status, rawValue: raw, matches };
+}

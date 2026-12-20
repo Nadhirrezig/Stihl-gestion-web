@@ -1,0 +1,66 @@
+# Synchronisation de l'application Android
+
+**En ligne d'abord.** La tablette appelle l'API comme le site web (`Authorization: Bearer <jeton>`).
+Le mode hors ligne ne sert qu'en secours, quand le réseau est coupé.
+
+## Connexion
+
+| Appel | Usage |
+|---|---|
+| `GET /api/auth/users` | Liste des comptes actifs (écran « touchez votre nom ») |
+| `POST /api/auth/login` `{userId, pin, deviceId}` | Jeton (12 h par défaut) + profil et droits effectifs |
+| `GET /api/auth/me` | Profil à jour (un compte désactivé est refusé) |
+
+## 1. Récupérer les données : `GET /api/sync/pull?since=<curseur>&limit=2000`
+
+- Premier appel : `since=0`. Rappeler avec le `cursor` reçu tant que `hasMore` est vrai, puis garder le dernier curseur.
+- `changes` contient, par table, les lignes créées ou modifiées (avec leur `row_version`), et `deleted_rows`
+  (codes-barres retirés, rôles supprimés) à effacer localement.
+- Les empreintes PIN (`pin_hash`, `pin_salt`) sont incluses pour permettre la connexion hors ligne (même format PBKDF2 que la tablette).
+
+## 2. Écrire hors ligne puis envoyer : `POST /api/sync/push`
+
+Hors ligne, la tablette garde ses écritures dans l'ordre, avec des **identifiants temporaires** (`tmp:…`)
+pour ce qu'elle crée. Elle n'invente **jamais** de référence `ART-…` : c'est le serveur qui l'attribue.
+
+```json
+{
+  "deviceId": "tablette-atelier-1",
+  "operations": [
+    { "opId": "<uuid>", "type": "article.create", "tempId": "tmp:42",
+      "data": { "designation": "Filtre", "categoryId": 3, "minimumQuantity": 1, "barcode": null,
+                "serialNumbers": ["SN1", "SN2"], "clientCreatedAt": "2026-12-20T10:00:00Z" } },
+    { "opId": "<uuid>", "type": "movement.record",
+      "data": { "articleId": "tmp:42", "movementType": "STOCK_OUT", "serialNumbers": ["SN1"],
+                "reason": "Atelier", "referenceDocument": null, "idempotencyKey": "<uuid>",
+                "clientCreatedAt": "2026-12-20T10:05:00Z" } },
+    { "opId": "<uuid>", "type": "inventory.scan",
+      "data": { "sessionId": 7, "code": "SN2", "currentArticleId": "tmp:42", "eventUuid": "<uuid>" } }
+  ]
+}
+```
+
+Réponse : un résultat par opération, dans l'ordre.
+
+```json
+{
+  "results": [
+    { "opId": "…", "type": "article.create", "status": "APPLIED", "mapping": { "tempId": "tmp:42", "id": 118, "reference": "ART-000118" } },
+    { "opId": "…", "type": "movement.record", "status": "APPLIED", "result": { "movementIds": [901], "balanceAfter": 1 } },
+    { "opId": "…", "type": "inventory.scan", "status": "REJECTED", "error": { "code": "INVALID_STATE", "message": "Cet inventaire est validé : il n'est plus modifiable." } }
+  ],
+  "idMap": { "tmp:42": 118 }
+}
+```
+
+- `APPLIED` : enregistré. `DUPLICATE` : déjà reçu (renvoi après coupure), rien de plus n'est créé.
+  `REJECTED` : refusé par une règle métier (ex. n° déjà sorti par un collègue entre-temps) ; à montrer à l'utilisateur.
+- Chaque opération est enregistrée seule : un refus n'annule pas les précédentes. Une opération qui dépend d'un
+  `tmp:` refusé est refusée avec `DEPENDENCY_FAILED`.
+- Après l'envoi : remplacer les `tmp:` par les identifiants de `idMap`, puis faire un `pull`.
+- Une erreur HTTP 5xx ou réseau : renvoyer **le même lot** plus tard (même `opId`, mêmes clés) ; c'est sans risque.
+
+## Limites voulues (à valider)
+
+- Un inventaire se **démarre, se termine et se valide en ligne** ; hors ligne on peut seulement scanner dans une session déjà ouverte.
+- Génération de codes-barres internes, gestion des comptes, rôles et catégories : en ligne uniquement.
