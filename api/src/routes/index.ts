@@ -7,6 +7,8 @@ import * as categories from "../services/categories.js";
 import * as inventory from "../services/inventory.js";
 import * as ledger from "../services/ledger.js";
 import * as sync from "../services/sync.js";
+import * as syncKey from "../services/syncKey.js";
+import { registerTabletChannel } from "./tablet.js";
 import * as users from "../services/users.js";
 
 /**
@@ -47,6 +49,13 @@ export async function registerRoutes(app: FastifyInstance) {
         purpose: z.enum(["app", "offline-sync"]).default("app"),
       })
       .parse(req.body);
+    if (body.purpose === "offline-sync" && !req.viaTablet) {
+      return reply.code(403).send({
+        error: { code: "TABLET_CHANNEL_REQUIRED", message: "Réservé aux tablettes : passez par le canal chiffré (clé de synchronisation)." },
+      });
+    }
+    const deviceId = body.deviceId ?? (req.viaTablet ? (req.headers["x-stihl-device-id"] as string | undefined) : undefined);
+    const channel = req.viaTablet ? ({ ch: "tablet" } as const) : {};
     const result = await users.login(body.userId, body.pin, body.purpose);
     if (result.status !== "SUCCESS") {
       const messages = {
@@ -62,12 +71,15 @@ export async function registerRoutes(app: FastifyInstance) {
       return reply.code(401).send({ error: { code: result.status, message: messages[result.status], details: result } });
     }
     if (body.purpose === "offline-sync") {
-      const token = await reply.jwtSign({ sub: String(result.userId), deviceId: body.deviceId, scope: "offline-sync" }, { expiresIn: "15m" });
+      const token = await reply.jwtSign({ sub: String(result.userId), deviceId, scope: "offline-sync", ...channel }, { expiresIn: "15m" });
       return { token, scope: "offline-sync" };
     }
-    const token = await reply.jwtSign({ sub: String(result.userId), deviceId: body.deviceId });
+    const token = await reply.jwtSign({ sub: String(result.userId), deviceId, ...channel });
     return { token, user: await users.me(result.userId) };
   });
+
+  // ------------------------------------------------------------ Tablettes (canal chiffré)
+  await registerTabletChannel(app);
 
   // ------------------------------------------------------------ Authentifié
   app.register(async (api) => {
@@ -254,6 +266,13 @@ export async function registerRoutes(app: FastifyInstance) {
     api.post("/api/inventory/sessions/:id/post", async (req) => {
       const body = z.object({ includeUncountedAsZero: z.boolean().default(false) }).parse(req.body ?? {});
       return inventory.postSession(req.userId, params(req).id, body.includeUncountedAsZero);
+    });
+
+    // ---- Clé de synchronisation des tablettes (administrateur, site web)
+    api.get("/api/sync-key", async (req) => syncKey.status(req.userId));
+    api.post("/api/sync-key/regenerate", async (req, reply) => {
+      reply.code(201);
+      return syncKey.regenerate(req.userId);
     });
 
     // ---- Synchronisation (application Android, mode hors ligne de secours)

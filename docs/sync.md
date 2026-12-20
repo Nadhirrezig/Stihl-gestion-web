@@ -1,7 +1,34 @@
 # Synchronisation de l'application Android
 
-**En ligne d'abord.** La tablette appelle l'API comme le site web (`Authorization: Bearer <jeton>`).
-Le mode hors ligne ne sert qu'en secours, quand le réseau est coupé.
+**En ligne d'abord.** La tablette appelle les mêmes routes que le site web, mais **toujours par le canal
+chiffré** ci-dessous (jamais en clair). Le mode hors ligne ne sert qu'en secours, quand le réseau est coupé.
+
+## 0. Canal chiffré : `POST /api/tablet` (clé de synchronisation « sync-key »)
+
+- La clé : 256 bits aléatoires, générés par un administrateur dans le site web (**Paramètres > Clé de
+  synchronisation**), affichés **une seule fois** en texte `SK1-XXXX-…` (base32, 13 groupes de 4) et en QR code.
+- **Une nouvelle clé révoque l'ancienne immédiatement** : chaque tablette doit recevoir la nouvelle.
+- Sur la tablette : **Paramètres > Serveur** (adresse IP, port, sync-key). Les écritures hors ligne restent
+  en attente tant que la clé n'est pas la bonne.
+
+Chaque appel de la tablette est emballé :
+
+```jsonc
+// Requête : POST /api/tablet
+{ "v": 1, "kid": "<16 hex : SHA-256(clé)[0..8]>", "iv": "<12 octets, base64>", "data": "<AES-256-GCM(json) + tag 16 octets, base64>" }
+// json chiffré (AAD = "stihl-sync/v1/request/<kid>")
+{ "id": "<uuid unique>", "ts": <ms epoch>, "deviceId": "…", "method": "GET|POST|PATCH|PUT|DELETE",
+  "path": "/api/articles?q=…", "token": "<jeton ou null>", "body": { … } }
+
+// Réponse 200 : { "v": 1, "iv": "…", "data": "…" } ; json chiffré (AAD = "stihl-sync/v1/response/<id>")
+{ "status": 201, "body": { … } }   // statut et corps de la route appelée
+```
+
+Refus en clair (rien n'est exécuté) : `401 SYNC_KEY_INVALID` (mauvaise clé ou clé remplacée),
+`403 SYNC_KEY_NOT_CONFIGURED`, `401 CLOCK_SKEW` (heure de la tablette à plus de 5 min), `409 REPLAY`
+(même `id` déjà reçu). Le jeton obtenu par ce canal est refusé en clair (`TABLET_CHANNEL_REQUIRED`), et
+`/api/sync/*` ainsi que la connexion `purpose: "offline-sync"` n'existent que par ce canal.
+Vecteur de test commun serveur / Android : `api/test/syncCrypto.test.ts`.
 
 ## Connexion
 

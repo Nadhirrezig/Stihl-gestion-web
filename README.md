@@ -25,7 +25,7 @@ docker compose up -d --build
 ```
 
 - Web : `http://<serveur>:3000`. Premier lancement : compte **Administrateur**, code PIN provisoire **0000**, à changer tout de suite.
-- API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`).
+- API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`). Tous les échanges des tablettes sont chiffrés avec la **clé de synchronisation** générée dans le site web (Paramètres > Clé de synchronisation) : voir [docs/sync.md](docs/sync.md).
 - Les données sont dans le volume Docker `db-data`.
 
 ## Règles reprises de l'application Android (schéma v3)
