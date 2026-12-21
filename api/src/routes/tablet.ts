@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { open, requestAad, responseAad, seal, SYNC_PROTOCOL_VERSION } from "../domain/syncCrypto.js";
 import * as syncKey from "../services/syncKey.js";
+import { pool } from "../db/pool.js";
 
 /**
  * Canal chiffré des tablettes : POST /api/tablet.
@@ -24,13 +25,19 @@ export const TUNNEL_SECRET = randomBytes(32).toString("hex");
 export const TUNNEL_HEADER = "x-stihl-tablet-channel";
 
 const MAX_SKEW_MS = 5 * 60_000;
-const seen = new Map<string, number>();
+let lastPurge = 0;
 
-function rememberOnce(id: string, now: number): boolean {
-  if (seen.has(id)) return false;
-  seen.set(id, now + 2 * MAX_SKEW_MS);
-  if (seen.size > 5_000) for (const [k, expires] of seen) if (expires < now) seen.delete(k);
-  return true;
+/** Vrai la première fois qu'un identifiant est vu (partagé entre instances et redémarrages, en base). */
+async function rememberOnce(id: string, now: number): Promise<boolean> {
+  if (now - lastPurge > 60_000) {
+    lastPurge = now;
+    await pool.query("DELETE FROM tablet_seen_requests WHERE expires_at < now()");
+  }
+  const { rowCount } = await pool.query(
+    "INSERT INTO tablet_seen_requests (request_id, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    [id, new Date(now + 2 * MAX_SKEW_MS)],
+  );
+  return rowCount === 1;
 }
 
 const Envelope = z.object({
@@ -84,7 +91,7 @@ export async function registerTabletChannel(app: FastifyInstance) {
         error: { code: "CLOCK_SKEW", message: "L'heure de la tablette est trop différente de celle du serveur : corrigez la date et l'heure." },
       });
     }
-    if (!rememberOnce(inner.id, now)) {
+    if (!(await rememberOnce(inner.id, now))) {
       return reply.code(409).send({ error: { code: "REPLAY", message: "Requête déjà reçue." } });
     }
 
