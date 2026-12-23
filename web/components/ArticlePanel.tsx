@@ -14,7 +14,7 @@ const SERIALS = 6;
 export function ArticlePanel({ id, onClose }: { id: number; onClose: () => void }) {
   const { can } = useSession();
   const article = useApi<Article>(`/articles/${id}`, { live: true });
-  const movements = useApi<Movement[]>(`/movements?articleId=${id}&limit=${RECENT}`, { live: true });
+  const movements = useApi<Movement[]>(`/movements?articleId=${id}&limit=${RECENT + 1}`, { live: true });
   const [allSerials, setAllSerials] = useState(false);
   const close = useRef(onClose);
   close.current = onClose;

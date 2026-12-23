@@ -42,12 +42,14 @@ export type Operation = {
 /**
  * Le serveur écrit un mouvement par pièce (par n° de série). À l'écran, une entrée de 6 pièces est une
  * seule ligne « +6 » : on regroupe ce qui a été enregistré en une fois (même heure exacte, article, type, personne).
- * [limit] : nombre demandé au serveur ; si la liste est coupée, la dernière ligne, peut-être incomplète, est retirée.
+ * [limit] : nombre gardé, quand on demande un mouvement de plus au serveur. Si ce mouvement en trop fait partie
+ * de la dernière ligne, elle est incomplète : elle est retirée.
  */
 export function groupMovements(list: Movement[], limit?: number): Operation[] {
+  const keyOf = (m: Movement) => [m.createdAt, m.articleId, m.type, m.actorUserId, m.reason, m.referenceDocument].join("|");
   const groups = new Map<string, Operation>();
-  for (const m of list) {
-    const key = [m.createdAt, m.articleId, m.type, m.actorUserId, m.reason, m.referenceDocument].join("|");
+  for (const m of list.slice(0, limit)) {
+    const key = keyOf(m);
     const group = groups.get(key);
     if (group) {
       group.delta += m.quantityDelta;
@@ -69,6 +71,7 @@ export function groupMovements(list: Movement[], limit?: number): Operation[] {
       });
     }
   }
-  const result = [...groups.values()];
-  return limit && list.length >= limit && result.length > 1 ? result.slice(0, -1) : result;
+  const next = limit ? list[limit] : undefined;
+  if (next && groups.size > 1) groups.delete(keyOf(next));
+  return [...groups.values()];
 }

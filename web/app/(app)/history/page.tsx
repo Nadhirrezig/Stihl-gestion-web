@@ -13,8 +13,8 @@ import type { Article, LoginEntry, Movement, MovementType, User } from "@/lib/ty
 type Period = "tout" | "jour" | "semaine" | "mois";
 const DAYS: Record<Period, number | null> = { tout: null, jour: 0, semaine: 7, mois: 30 };
 const PERIOD_WORDS: Record<Period, string> = { tout: "Tout", jour: "Aujourd'hui", semaine: "7 derniers jours", mois: "30 derniers jours" };
-/** Maximum accepté par le serveur. */
-const LIMIT = 2000;
+/** Le serveur donne 2000 mouvements au plus : on en demande un de plus que la limite pour savoir s'il en reste. */
+const LIMIT = 1999;
 
 const serialsOf = (o: Operation) => o.movements.map((m) => m.serialNumber).filter(Boolean).join(", ");
 
@@ -49,7 +49,7 @@ function HistoryContent() {
   const article = useApi<Article>(articleId ? `/articles/${articleId}` : null);
 
   const query = useMemo(() => {
-    const p = new URLSearchParams({ limit: String(LIMIT) });
+    const p = new URLSearchParams({ limit: String(LIMIT + 1) });
     if (articleId) p.set("articleId", articleId);
     if (type) p.set("type", type);
     if (userId) p.set("userId", userId);
@@ -108,7 +108,7 @@ function HistoryContent() {
         <Waiting of={movements} />
       ) : (
         <>
-          {movements.data.length >= LIMIT && (
+          {movements.data.length > LIMIT && (
             <Message kind="warning">Il y a trop de lignes : seules les plus récentes sont affichées. Choisissez une période ou un article pour voir le reste.</Message>
           )}
           <div className="card table-card">

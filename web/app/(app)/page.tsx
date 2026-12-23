@@ -13,7 +13,7 @@ const RECENT = 200;
 export default function HomePage() {
   const { user, can } = useSession();
   const dashboard = useApi<Dashboard>("/dashboard", { live: true });
-  const movements = useApi<Movement[]>(`/movements?limit=${RECENT}`, { live: true });
+  const movements = useApi<Movement[]>(`/movements?limit=${RECENT + 1}`, { live: true });
   const d = dashboard.data;
   const session = d?.activeSession;
   const review = session?.status === "REVIEW";
