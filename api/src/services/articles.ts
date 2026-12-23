@@ -11,7 +11,7 @@ import { articleSelect, toArticle, toSerial } from "./mappers.js";
 
 /** Fiches articles (reprise de ArticleRepository.kt). */
 
-export type ArticleFilter = { q?: string; includeArchived?: boolean; categoryId?: number };
+export type ArticleFilter = { q?: string; includeArchived?: boolean; categoryId?: number; limit?: number };
 
 /** Recherche par désignation, référence, code-barres ou n° de série. */
 export async function listArticles(filter: ArticleFilter) {
@@ -31,8 +31,9 @@ export async function listArticles(filter: ArticleFilter) {
     where.push(`(a.designation ILIKE ${p} OR a.reference ILIKE ${p} OR b.normalized_value LIKE ${c}
       OR EXISTS (SELECT 1 FROM serial_numbers s WHERE s.article_id = a.id AND s.normalized_value LIKE ${c}))`);
   }
+  params.push(filter.limit ?? 1000);
   const rows = await query(
-    `SELECT ${articleSelect} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY lower(a.designation), a.id LIMIT 1000`,
+    `SELECT ${articleSelect} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY lower(a.designation), a.id LIMIT $${params.length}`,
     params,
   );
   return rows.map(toArticle);

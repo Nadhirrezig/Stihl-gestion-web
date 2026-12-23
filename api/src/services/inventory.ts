@@ -21,6 +21,29 @@ export async function listSessions() {
   return (await query(`SELECT ${sessionSelect} ORDER BY s.started_at DESC LIMIT 200`)).map(toSession);
 }
 
+/**
+ * Liste du site web : chaque inventaire avec ses totaux (articles, comptés, écarts).
+ * Un article pas compté n'est un écart que si la validation a mis son stock à zéro.
+ */
+export async function listSessionsWithCounts() {
+  const [sessions, totals] = await Promise.all([
+    listSessions(),
+    query(
+      `SELECT c.session_id, count(*)::int AS articles,
+              count(*) FILTER (WHERE c.count_started_at IS NOT NULL)::int AS counted,
+              count(*) FILTER (WHERE c.counted_quantity <> c.theoretical_quantity
+                AND (c.count_started_at IS NOT NULL OR (s.status = 'POSTED' AND s.include_uncounted_as_zero)))::int AS differences
+         FROM inventory_counts c JOIN inventory_sessions s ON s.id = c.session_id
+        GROUP BY c.session_id`,
+    ),
+  ]);
+  const byId = new Map(totals.map((t) => [t.session_id, t]));
+  return sessions.map((s) => {
+    const t = byId.get(s.id);
+    return { ...s, counts: { articles: t?.articles ?? 0, counted: t?.counted ?? 0, differences: t?.differences ?? 0 } };
+  });
+}
+
 export async function activeSession() {
   const row = (await query(`SELECT ${sessionSelect} WHERE s.status IN ('IN_PROGRESS', 'REVIEW') LIMIT 1`))[0];
   return row ? toSession(row) : null;

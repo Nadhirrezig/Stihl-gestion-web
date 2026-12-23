@@ -172,6 +172,25 @@ test("inventaire : bloque les mouvements, compte par n° de série, validation a
   assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
 });
 
+test("site web : totaux des inventaires et limite de la liste des articles, seulement sur demande", async () => {
+  const plain = (await call("GET", "/api/inventory/sessions")).body;
+  assert.equal("counts" in plain[0], false);
+  const [last] = (await call("GET", "/api/inventory/sessions?counts=true")).body;
+  const lines = (await call("GET", `/api/inventory/sessions/${last.id}/lines`)).body;
+  // Seule la chaîne a été comptée (1 sur 3) ; les articles pas comptés gardent leur stock : pas d'écart.
+  assert.deepEqual(last.counts, { articles: lines.length, counted: 1, differences: 1 });
+
+  const start = await call("POST", "/api/inventory/sessions", {});
+  await call("POST", `/api/inventory/sessions/${start.body.id}/cancel`);
+  const cancelled = (await call("GET", "/api/inventory/sessions?counts=true")).body.find((s: any) => s.id === start.body.id);
+  assert.deepEqual(cancelled.counts, { articles: lines.length, counted: 0, differences: 0 });
+
+  const all = (await call("GET", "/api/articles")).body;
+  assert.ok(all.length > 1);
+  assert.deepEqual((await call("GET", "/api/articles?limit=1")).body, all.slice(0, 1));
+  assert.ok((await call("GET", "/api/articles?limit=0")).status >= 400);
+});
+
 test("synchronisation : identifiants temporaires remplacés par le serveur, renvoi sans doublon", async () => {
   const ops = {
     deviceId: "tablette-1",
