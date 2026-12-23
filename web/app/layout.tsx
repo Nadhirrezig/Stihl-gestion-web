@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import "@fontsource-variable/roboto";
 import { SessionProvider } from "@/lib/session";
 import "./globals.css";
 

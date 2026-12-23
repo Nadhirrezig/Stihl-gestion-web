@@ -50,7 +50,7 @@ Vecteur de test commun serveur / Android : `api/test/syncCrypto.test.ts`.
 ## Compte hors ligne partagé
 
 Décision de nadhir : **un seul compte** sert hors ligne, le même pour toutes les tablettes, avec un seul code PIN
-(réglé par l'administrateur dans Paramètres → Utilisateurs).
+(réglé par l'administrateur dans Utilisateurs, sur le site web).
 
 - Utilisable **uniquement sans connexion**. En ligne, chacun se connecte avec son propre compte ;
   `POST /api/auth/login` refuse ce compte (`OFFLINE_ONLY`).

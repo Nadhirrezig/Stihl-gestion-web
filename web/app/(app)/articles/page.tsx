@@ -1,97 +1,175 @@
 "use client";
 
-import { PackageSearch, Plus } from "lucide-react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { Button, Chip, EmptyState, Loading, ScreenScaffold, SectionCard, Select, StockStatusBadge, Switch, TextField } from "@/components/ui";
+import { Plus } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { ArticlePanel } from "@/components/ArticlePanel";
+import { ExportButtons, type SheetColumn } from "@/components/Export";
+import { LinkButton, PageHead, SearchBox, STOCK_WORDS, StockTag, Tabs, useMore, Waiting } from "@/components/ui";
+import { searchable } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
-import type { Article, Category, StockStatus } from "@/lib/types";
+import type { Article } from "@/lib/types";
 
-/** Liste des articles : recherche, filtres d'état, catégorie, archivés (ArticleListScreen.kt). */
-export default function ArticlesPage() {
-  const router = useRouter();
+type Filter = "tous" | "bientot-fini" | "plus-de-stock" | "archives";
+type SortKey = "name" | "category" | "stock";
+
+const COLUMNS: SheetColumn<Article>[] = [
+  { label: "Référence", value: (a) => a.reference, width: 14 },
+  { label: "Article", value: (a) => a.designation, width: 42 },
+  { label: "Catégorie", value: (a) => a.categoryName, width: 26 },
+  { label: "Stock", value: (a) => a.currentQuantity, width: 10 },
+  { label: "Alerte à partir de", value: (a) => a.minimumQuantity, width: 18, excelOnly: true },
+  { label: "État", value: (a) => (a.isActive ? STOCK_WORDS[a.stockStatus].label : "Archivé"), width: 16 },
+  { label: "Code-barres", value: (a) => a.barcode, width: 20, excelOnly: true },
+];
+
+const FILTER_TITLES: Record<Filter, string | undefined> = {
+  tous: undefined,
+  "bientot-fini": "Bientôt fini",
+  "plus-de-stock": "Plus de stock",
+  archives: "Archivés",
+};
+
+const matches: Record<Filter, (a: Article) => boolean> = {
+  tous: (a) => a.isActive,
+  "bientot-fini": (a) => a.isActive && a.stockStatus === "LOW",
+  "plus-de-stock": (a) => a.isActive && a.stockStatus === "OUT",
+  archives: (a) => !a.isActive,
+};
+
+/** Liste des articles, avec la fiche de l'article choisi à côté. */
+function Articles() {
+  const params = useSearchParams();
   const { can } = useSession();
+  const etat = params.get("etat") as Filter | null;
+  const filter: Filter = etat && etat in matches ? etat : "tous";
+  const openId = Number(params.get("article")) || null;
   const [q, setQ] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [status, setStatus] = useState<StockStatus | null>(null);
-  const [archived, setArchived] = useState(false);
-  const [categoryId, setCategoryId] = useState("");
-  const [sort, setSort] = useState("designation");
-  useEffect(() => {
-    const t = setTimeout(() => setDebounced(q), 250);
-    return () => clearTimeout(t);
-  }, [q]);
-  const path = useMemo(() => {
-    const p = new URLSearchParams();
-    if (debounced.trim()) p.set("q", debounced.trim());
-    if (archived) p.set("includeArchived", "true");
-    if (categoryId) p.set("categoryId", categoryId);
-    return `/articles?${p}`;
-  }, [debounced, archived, categoryId]);
-  const { data } = useApi<Article[]>(path);
-  const categories = useApi<Category[]>("/categories?includeInactive=false");
+  const [category, setCategory] = useState("");
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
+  const articles = useApi<Article[]>("/articles?includeArchived=true&limit=10000", { live: true });
 
+  // Le filtre et l'article ouvert sont dans l'adresse : on les retrouve en revenant sur la page.
+  const go = (next: { etat?: Filter; article?: number | null }) => {
+    const p = new URLSearchParams(params);
+    if (next.etat) p.set("etat", next.etat);
+    if (next.article) p.set("article", String(next.article));
+    if (next.article === null) p.delete("article");
+    if (p.get("etat") === "tous") p.delete("etat");
+    window.history.replaceState(null, "", p.size ? `/articles?${p}` : "/articles");
+  };
+
+  // Recherche par n° de série : seul le serveur les connaît tous.
+  const [bySerial, setBySerial] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setBySerial(q.trim().length >= 3 ? q.trim() : ""), 300);
+    return () => clearTimeout(timer);
+  }, [q]);
+  const serialHits = useApi<Article[]>(bySerial ? `/articles?includeArchived=true&q=${encodeURIComponent(bySerial)}` : null);
+
+  const categories = useMemo(
+    () => [...new Set((articles.data ?? []).map((a) => a.categoryName).filter((c): c is string => !!c))].sort((a, b) => a.localeCompare(b, "fr")),
+    [articles.data],
+  );
+  const found = useMemo(() => {
+    const words = searchable(q).split(/\s+/).filter(Boolean);
+    const hits = new Set(bySerial && bySerial === q.trim() ? serialHits.data?.map((a) => a.id) : []);
+    return (articles.data ?? []).filter((a) => {
+      if (category && a.categoryName !== category) return false;
+      const text = searchable(`${a.designation} ${a.reference} ${a.barcode ?? ""}`);
+      return words.every((w) => text.includes(w)) || hits.has(a.id);
+    });
+  }, [articles.data, q, category, bySerial, serialHits.data]);
   const rows = useMemo(() => {
-    const list = (data ?? []).filter((a) => !status || a.stockStatus === status);
-    const sorted = [...list];
-    if (sort === "reference") sorted.sort((a, b) => a.reference.localeCompare(b.reference));
-    if (sort === "stock") sorted.sort((a, b) => a.currentQuantity - b.currentQuantity);
-    return sorted;
-  }, [data, status, sort]);
+    const text = (a: Article) => (sort.key === "category" ? (a.categoryName ?? "") : a.designation);
+    return found
+      .filter(matches[filter])
+      .sort((a, b) => sort.dir * (sort.key === "stock" ? a.currentQuantity - b.currentQuantity : text(a).localeCompare(text(b), "fr")) || a.designation.localeCompare(b.designation, "fr"));
+  }, [found, filter, sort]);
+  const { visible, more } = useMore(rows, `${q}|${category}|${filter}`);
+
+  const count = (f: Filter) => found.filter(matches[f]).length;
+  const archived = (articles.data ?? []).some((a) => !a.isActive);
+  const sortHead = (key: SortKey, label: string, num = false) => (
+    <th scope="col" className="sort" aria-sort={sort.key === key ? (sort.dir > 0 ? "ascending" : "descending") : "none"}>
+      <button type="button" className="sort-btn" style={num ? { justifyContent: "flex-end" } : undefined} onClick={() => setSort({ key, dir: sort.key === key && sort.dir === 1 ? -1 : 1 })}>
+        {label}<i aria-hidden>{sort.key === key ? (sort.dir > 0 ? "▲" : "▼") : ""}</i>
+      </button>
+    </th>
+  );
+  const detail = [FILTER_TITLES[filter], category, q.trim() && `recherche « ${q.trim()} »`].filter(Boolean).join(" · ");
 
   return (
-    <ScreenScaffold
-      title="Articles"
-      subtitle={data ? `${rows.length} article(s)` : null}
-      actions={can("MANAGE_ARTICLES") ? <Button icon={<Plus size={20} />} onClick={() => router.push("/articles/new")}>Nouvel article</Button> : undefined}
-    >
-      <SectionCard>
-        <TextField label="Rechercher : référence, désignation ou code-barres" value={q} onChange={setQ} autoFocus />
-        <div className="row">
-          <Chip selected={status === null} onClick={() => setStatus(null)}>Tous</Chip>
-          <Chip selected={status === "NORMAL"} onClick={() => setStatus("NORMAL")}>Normal</Chip>
-          <Chip selected={status === "LOW"} onClick={() => setStatus("LOW")}>Stock faible</Chip>
-          <Chip selected={status === "OUT"} onClick={() => setStatus("OUT")}>Rupture</Chip>
-        </div>
-        <div className="grid-2">
-          <Select label="Catégorie" value={categoryId} onChange={setCategoryId}>
+    <div className="page">
+      <PageHead title="Articles">
+        <ExportButtons title="Liste des articles" detail={detail} file="articles" columns={COLUMNS} rows={rows} />
+        {can("MANAGE_ARTICLES") && <LinkButton href="/articles/new" icon={<Plus size={20} aria-hidden />}>Nouvel article</LinkButton>}
+      </PageHead>
+      <div className="filters">
+        <SearchBox label="Chercher un article" value={q} onChange={setQ} />
+        {categories.length > 0 && (
+          <select aria-label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value)}>
             <option value="">Toutes les catégories</option>
-            {categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </Select>
-          <Select label="Tri" value={sort} onChange={setSort}>
-            <option value="designation">Désignation</option>
-            <option value="reference">Référence</option>
-            <option value="stock">Stock (croissant)</option>
-          </Select>
-        </div>
-        <Switch label="Inclure les archivés" checked={archived} onChange={setArchived} />
-      </SectionCard>
-      {!data ? (
-        <Loading />
-      ) : rows.length === 0 ? (
-        <EmptyState icon={<PackageSearch size={56} />} title="Aucun article" text={q ? "Aucun résultat pour cette recherche." : "Créez votre premier article."} />
+            {categories.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        )}
+      </div>
+      <Tabs
+        value={filter}
+        onChange={(f) => go({ etat: f })}
+        items={[
+          { key: "tous", label: "Tous", count: count("tous") },
+          { key: "bientot-fini", label: "Bientôt fini", count: count("bientot-fini") },
+          { key: "plus-de-stock", label: "Plus de stock", count: count("plus-de-stock") },
+          ...(archived || filter === "archives" ? [{ key: "archives" as const, label: "Archivés", count: count("archives") }] : []),
+        ]}
+      />
+      {articles.error || !articles.data ? (
+        <Waiting of={articles} />
       ) : (
-        <SectionCard>
-          <div className="list">
-            {rows.map((a) => (
-              <Link key={a.id} href={`/articles/${a.id}`} className="list-item">
-                <span className="grow">
-                  <div className="list-title ellipsis">{a.designation}</div>
-                  <div className="list-sub">
-                    {a.reference}
-                    {a.categoryName && ` · ${a.categoryName}`}
-                    {a.barcode && ` · ${a.barcode}`}
-                    {!a.isActive && " · Archivé"}
-                  </div>
-                </span>
-                <span className="qty">{a.currentQuantity}</span>
-                <StockStatusBadge status={a.stockStatus} />
-              </Link>
-            ))}
+        <div className="split">
+          <div className="card table-card">
+            <table className="table" style={{ minWidth: 640 }}>
+              <thead>
+                <tr>
+                  {sortHead("name", "Article")}
+                  {sortHead("category", "Catégorie")}
+                  {sortHead("stock", "Stock", true)}
+                  <th scope="col">État</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((a) => (
+                  <tr key={a.id} className={`pick ${a.id === openId ? "sel" : ""}`} onClick={() => go({ article: a.id })}>
+                    <th scope="row">
+                      <button type="button" className="name" aria-expanded={a.id === openId}>{a.designation}</button>
+                      <div className="ref">{a.reference}</div>
+                    </th>
+                    <td>{a.categoryName ?? "–"}</td>
+                    <td className="num" style={{ paddingRight: 34 }}>{a.currentQuantity}</td>
+                    <td><StockTag status={a.stockStatus} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {rows.length === 0 && (
+              <p className="empty">
+                {articles.data.length === 0
+                  ? "Il n'y a pas encore d'article."
+                  : q || category
+                    ? "Aucun article trouvé. Essayez un autre mot."
+                    : filter === "tous" ? "Aucun article." : `Aucun article dans « ${FILTER_TITLES[filter]} ».`}
+              </p>
+            )}
+            {more}
           </div>
-        </SectionCard>
+          {openId && <ArticlePanel key={openId} id={openId} onClose={() => go({ article: null })} />}
+        </div>
       )}
-    </ScreenScaffold>
+    </div>
   );
+}
+
+export default function ArticlesPage() {
+  return <Suspense><Articles /></Suspense>;
 }
