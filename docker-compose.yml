@@ -28,6 +28,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-stihl}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-stihl}
       JWT_SECRET: ${JWT_SECRET:?définissez JWT_SECRET dans .env}
       TOKEN_TTL: ${TOKEN_TTL:-12h}
+      SYNC_KEY_SECRET: ${SYNC_KEY_SECRET:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       PORT: 4000
     # Exposé pour l'application Android ; le site web passe par le réseau interne.

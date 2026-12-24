@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, LogOut, ShieldCheck, Tags, Users } from "lucide-react";
+import { KeyRound, LogOut, ShieldCheck, Tablet, Tags, Users } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button, MessageBanner, ScreenScaffold, SectionCard } from "@/components/ui";
@@ -38,6 +38,9 @@ export default function SettingsPage() {
             {can("MANAGE_USERS") && <Button icon={<Users size={20} />} onClick={() => router.push("/settings/users")}>Utilisateurs</Button>}
             {can("MANAGE_USERS") && <Button icon={<ShieldCheck size={20} />} onClick={() => router.push("/settings/roles")}>Rôles</Button>}
             {can("MANAGE_CATEGORIES") && <Button variant="secondary" icon={<Tags size={20} />} onClick={() => router.push("/settings/categories")}>Catégories</Button>}
+            {can("MANAGE_USERS") && (
+              <Button variant="secondary" icon={<Tablet size={20} />} onClick={() => router.push("/settings/sync-key")}>Clé de synchronisation (tablettes)</Button>
+            )}
           </div>
         </SectionCard>
       )}
