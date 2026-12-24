@@ -158,6 +158,7 @@ export async function registerRoutes(app: FastifyInstance) {
       const body = z
         .object({
           designation: z.string(),
+          productRef: z.string().nullable().optional(),
           categoryId: id.nullable().optional(),
           minimumQuantity: z.number().int().default(0),
           barcode: z.string().nullable().optional(),
@@ -171,7 +172,13 @@ export async function registerRoutes(app: FastifyInstance) {
     });
     api.patch("/api/articles/:id", async (req) => {
       const body = z
-        .object({ designation: z.string(), categoryId: id.nullable().optional(), minimumQuantity: z.number().int() })
+        .object({
+          designation: z.string(),
+          // Absente (tablette actuelle) : la Ref° enregistrée est gardée.
+          productRef: z.string().nullable().optional(),
+          categoryId: id.nullable().optional(),
+          minimumQuantity: z.number().int(),
+        })
         .parse(req.body);
       await articles.updateArticle(req.userId, params(req).id, body);
       return { ok: true };

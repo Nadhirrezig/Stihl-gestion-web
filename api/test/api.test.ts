@@ -133,6 +133,34 @@ test("article, mouvements, idempotence, stock jamais négatif, contrepassation",
   assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
 });
 
+test("Ref° : facultative, modifiable, unique, trouvée par la recherche et envoyée aux tablettes", async () => {
+  const create = (body: object) => call("POST", "/api/articles", { designation: "Crépine", ...body });
+  const a = await create({ productRef: " 0000-007-3600 " });
+  const b = await create({ productRef: "z28-8m0" });
+  const without = [await create({}), await create({ productRef: "  " })];
+  assert.deepEqual([a, b, ...without].map((r) => r.status), [201, 201, 201, 201]);
+  const get = async (id: number) => (await call("GET", `/api/articles/${id}`)).body;
+  assert.equal((await get(a.body.id)).productRef, "0000-007-3600");
+  assert.match((await get(a.body.id)).reference, /^ART-\d{6}$/);
+  for (const r of without) assert.equal((await get(r.body.id)).productRef, null);
+
+  const taken = await create({ productRef: "Z28-8M0" });
+  assert.equal(taken.body.error.code, "VALIDATION");
+  assert.match(taken.body.error.message, /déjà celle de l'article Crépine/);
+  assert.deepEqual((await call("GET", "/api/articles?q=007-3600")).body.map((x: any) => x.id), [a.body.id]);
+
+  // La tablette actuelle modifie un article sans envoyer la Ref° : elle est gardée.
+  const patch = (body: object) => call("PATCH", `/api/articles/${a.body.id}`, { designation: "Crépine HL", minimumQuantity: 2, ...body });
+  assert.equal((await patch({})).status, 200);
+  assert.equal((await get(a.body.id)).productRef, "0000-007-3600");
+  assert.equal((await patch({ productRef: "Z28-8M0" })).body.error.code, "VALIDATION");
+  assert.equal((await patch({ productRef: "0000-007-3601" })).status, 200);
+  const pulled = (await call("GET", "/api/sync/pull?since=0")).body.changes.articles.find((x: any) => x.id === a.body.id);
+  assert.equal(pulled.product_ref, "0000-007-3601");
+  assert.equal((await patch({ productRef: null })).status, 200);
+  assert.equal((await get(a.body.id)).productRef, null);
+});
+
 test("la base refuse elle-même de modifier ou supprimer le registre", async () => {
   await assert.rejects(pool.query("UPDATE stock_movements SET quantity = 5"), /MOUVEMENT_IMMUABLE/);
   await assert.rejects(pool.query("DELETE FROM stock_movements"), /MOUVEMENT_IMMUABLE/);

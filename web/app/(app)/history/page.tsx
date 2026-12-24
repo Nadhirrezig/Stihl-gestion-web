@@ -6,7 +6,7 @@ import { Suspense, useMemo, useState } from "react";
 import { ExportButtons, type SheetColumn } from "@/components/Export";
 import { Button, Dialog, Field, Message, PageHead, SearchBox, Tabs, Tag, useMore, Waiting } from "@/components/ui";
 import { api, ApiError, newKey } from "@/lib/api";
-import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, searchable, type Operation } from "@/lib/format";
+import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, refs, searchable, type Operation } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { Article, LoginEntry, Movement, MovementType, User } from "@/lib/types";
 
@@ -21,7 +21,8 @@ const serialsOf = (o: Operation) => o.movements.map((m) => m.serialNumber).filte
 const COLUMNS: SheetColumn<Operation>[] = [
   { label: "Date", value: (o) => new Date(o.createdAt), width: 18 },
   { label: "Quoi", value: (o) => MOVEMENT_WORDS[o.type], width: 22 },
-  { label: "Référence", value: (o) => o.articleReference, width: 14, excelOnly: true },
+  { label: "Ref°", value: (o) => o.articleProductRef, width: 20, nowrap: true },
+  { label: "Numéro", value: (o) => o.articleReference, width: 14, excelOnly: true },
   { label: "Article", value: (o) => o.articleDesignation, width: 42 },
   { label: "Nombre", value: (o) => o.delta, width: 10, signed: true },
   { label: "Stock après", value: (o) => o.balanceAfter, width: 13 },
@@ -68,7 +69,7 @@ function HistoryContent() {
   const rows = useMemo(() => {
     const words = searchable(q).split(/\s+/).filter(Boolean);
     return operations.filter((o) => {
-      const text = searchable(`${o.articleDesignation} ${o.articleReference} ${serialsOf(o)}`);
+      const text = searchable(`${o.articleDesignation} ${o.articleProductRef ?? ""} ${o.articleReference} ${serialsOf(o)}`);
       return words.every((w) => text.includes(w));
     });
   }, [operations, q]);
@@ -86,7 +87,7 @@ function HistoryContent() {
       <div className="filters">
         {articleId ? (
           <span className="chip grow" style={{ minHeight: 52 }}>
-            <span className="grow">{article.data ? `${article.data.designation} (${article.data.reference})` : "Un seul article"}</span>
+            <span className="grow">{article.data ? `${article.data.designation} (${refs(article.data.productRef, article.data.reference)})` : "Un seul article"}</span>
             <button type="button" aria-label="Voir tous les articles" onClick={() => router.replace("/history")}><X size={20} aria-hidden /></button>
           </span>
         ) : (
@@ -134,7 +135,7 @@ function HistoryContent() {
                         <b>{MOVEMENT_WORDS[o.type]}</b>
                         {undone > 0 && <div className="small">{undone === o.movements.length ? "Annulé" : `${undone} sur ${o.movements.length} annulés`}</div>}
                       </td>
-                      <th scope="row"><div className="name">{o.articleDesignation}</div><div className="ref">{o.articleReference}</div></th>
+                      <th scope="row"><div className="name">{o.articleDesignation}</div><div className="ref">{refs(o.articleProductRef, o.articleReference)}</div></th>
                       <td className={`num ${o.delta > 0 ? "t-ok" : "t-out"}`}>{formatSigned(o.delta)}</td>
                       <td className="num num-light">{formatNumber(o.balanceAfter)}</td>
                       <td>{o.actorName}</td>

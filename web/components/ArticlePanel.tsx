@@ -3,7 +3,7 @@
 import { History, Pencil } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { CloseButton, LinkButton, StockTag, Tag, Waiting } from "@/components/ui";
-import { formatDate, formatSigned, groupMovements, MOVEMENT_WORDS } from "@/lib/format";
+import { formatDate, formatSigned, groupMovements, MOVEMENT_WORDS, refs } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { Article, Movement } from "@/lib/types";
 
@@ -33,7 +33,7 @@ export function ArticlePanel({ id, onClose }: { id: number; onClose: () => void 
       <div className="detail-head">
         <div>
           <h2>{a?.designation ?? "Article"}</h2>
-          <div className="small">{a?.reference}</div>
+          <div className="small">{a && refs(a.productRef, a.reference)}</div>
         </div>
         <CloseButton onClick={onClose} />
       </div>
@@ -47,6 +47,7 @@ export function ArticlePanel({ id, onClose }: { id: number; onClose: () => void 
             <StockTag status={a.stockStatus} />
           </div>
           <dl className="facts">
+            <div><dt>Ref°</dt><dd>{a.productRef ?? "–"}</dd></div>
             <div><dt>Alerte à partir de</dt><dd>{a.minimumQuantity}</dd></div>
             <div><dt>Catégorie</dt><dd>{a.categoryName ?? "–"}</dd></div>
             <div><dt>Code-barres</dt><dd>{a.barcode ?? "Pas de code-barres"}</dd></div>

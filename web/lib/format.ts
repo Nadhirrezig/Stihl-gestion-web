@@ -10,6 +10,9 @@ export const formatNumber = (n: number) => number.format(n);
 export const formatSigned = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
 export const plural = (n: number, one: string, many: string) => `${formatNumber(n)} ${n > 1 ? many : one}`;
 
+/** Sous le nom d'un article : sa Ref° (si elle existe), puis son numéro ART-000001. */
+export const refs = (productRef: string | null | undefined, reference: string) => (productRef ? `${productRef} · ${reference}` : reference);
+
 /** Recherche sans tenir compte des accents ni des majuscules. */
 export const searchable = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
@@ -29,6 +32,7 @@ export type Operation = {
   type: MovementType;
   articleId: number;
   articleReference: string;
+  articleProductRef: string | null;
   articleDesignation: string;
   delta: number;
   balanceAfter: number;
@@ -58,6 +62,7 @@ export function groupMovements(list: Movement[], limit?: number): Operation[] {
         type: m.type,
         articleId: m.articleId,
         articleReference: m.articleReference,
+        articleProductRef: m.articleProductRef,
         articleDesignation: m.articleDesignation,
         delta: m.quantityDelta,
         balanceAfter: m.balanceAfter,

@@ -20,6 +20,8 @@ export type SheetColumn<T> = {
   excelOnly?: boolean;
   /** Nombre affiché avec son signe : +6, −2. */
   signed?: boolean;
+  /** Jamais coupé sur deux lignes à l'impression (références). */
+  nowrap?: boolean;
 };
 
 type Props<T> = { title: string; detail?: string; file: string; columns: SheetColumn<T>[]; rows: T[]; disabled?: boolean };
@@ -66,6 +68,7 @@ function Sheet<T>(props: Props<T>) {
     return v ?? "";
   };
   const cls = columns.map((c) => {
+    if (c.nowrap) return "nowrap";
     const values = props.rows.map(c.value);
     return values.some((v) => typeof v === "number") ? "num" : values.some((v) => v instanceof Date) ? "nowrap" : undefined;
   });

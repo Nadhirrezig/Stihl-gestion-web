@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { ExportButtons, type SheetColumn } from "@/components/Export";
 import { Button, Dialog, Message, PageHead, SESSION_WORDS, Tabs, Tag, useMore, Waiting, type Tone } from "@/components/ui";
 import { api } from "@/lib/api";
-import { formatDate, formatNumber } from "@/lib/format";
+import { formatDate, formatNumber, refs } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { CountLine, Session } from "@/lib/types";
 
@@ -21,7 +21,8 @@ const result = (r: Row) =>
 const resultTone = (r: Row): Tone => (r.final == null ? "wait" : r.gap < 0 ? "out" : r.gap > 0 ? "low" : r.isCounted ? "ok" : "wait");
 
 const COLUMNS: SheetColumn<Row>[] = [
-  { label: "Référence", value: (r) => r.reference, width: 14 },
+  { label: "Ref°", value: (r) => r.productRef, width: 20, nowrap: true },
+  { label: "Numéro", value: (r) => r.reference, width: 14, nowrap: true },
   { label: "Article", value: (r) => r.designation, width: 42 },
   { label: "Dans le système", value: (r) => r.theoreticalQuantity, width: 17 },
   { label: "Compté", value: (r) => (r.isCounted ? r.countedQuantity : null), width: 11 },
@@ -132,7 +133,7 @@ export default function InventoryPage() {
           <tbody>
             {visible.map((r) => (
               <tr key={r.id}>
-                <th scope="row"><div className="name">{r.designation}</div><div className="ref">{r.reference}</div></th>
+                <th scope="row"><div className="name">{r.designation}</div><div className="ref">{refs(r.productRef, r.reference)}</div></th>
                 <td className="num num-light">{r.theoreticalQuantity}</td>
                 <td className="num">{r.isCounted ? r.countedQuantity : "–"}</td>
                 <td style={{ paddingLeft: 48 }}><Tag tone={resultTone(r)}>{result(r)}</Tag></td>

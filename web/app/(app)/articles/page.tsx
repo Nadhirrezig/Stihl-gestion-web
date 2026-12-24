@@ -11,10 +11,11 @@ import { useApi, useSession } from "@/lib/session";
 import type { Article } from "@/lib/types";
 
 type Filter = "tous" | "bientot-fini" | "plus-de-stock" | "archives";
-type SortKey = "name" | "category" | "stock";
+type SortKey = "name" | "ref" | "category" | "stock";
 
 const COLUMNS: SheetColumn<Article>[] = [
-  { label: "Référence", value: (a) => a.reference, width: 14 },
+  { label: "Ref°", value: (a) => a.productRef, width: 20, nowrap: true },
+  { label: "Numéro", value: (a) => a.reference, width: 14, nowrap: true },
   { label: "Article", value: (a) => a.designation, width: 42 },
   { label: "Catégorie", value: (a) => a.categoryName, width: 26 },
   { label: "Stock", value: (a) => a.currentQuantity, width: 10 },
@@ -76,12 +77,12 @@ function Articles() {
     const hits = new Set(bySerial && bySerial === q.trim() ? serialHits.data?.map((a) => a.id) : []);
     return (articles.data ?? []).filter((a) => {
       if (category && a.categoryName !== category) return false;
-      const text = searchable(`${a.designation} ${a.reference} ${a.barcode ?? ""}`);
+      const text = searchable(`${a.designation} ${a.productRef ?? ""} ${a.reference} ${a.barcode ?? ""}`);
       return words.every((w) => text.includes(w)) || hits.has(a.id);
     });
   }, [articles.data, q, category, bySerial, serialHits.data]);
   const rows = useMemo(() => {
-    const text = (a: Article) => (sort.key === "category" ? (a.categoryName ?? "") : a.designation);
+    const text = (a: Article) => (sort.key === "category" ? (a.categoryName ?? "") : sort.key === "ref" ? (a.productRef ?? "") : a.designation);
     return found
       .filter(matches[filter])
       .sort((a, b) => sort.dir * (sort.key === "stock" ? a.currentQuantity - b.currentQuantity : text(a).localeCompare(text(b), "fr")) || a.designation.localeCompare(b.designation, "fr"));
@@ -129,10 +130,11 @@ function Articles() {
       ) : (
         <div className="split">
           <div className="card table-card">
-            <table className="table" style={{ minWidth: 640 }}>
+            <table className="table" style={{ minWidth: 720 }}>
               <thead>
                 <tr>
                   {sortHead("name", "Article")}
+                  {sortHead("ref", "Ref°")}
                   {sortHead("category", "Catégorie")}
                   {sortHead("stock", "Stock", true)}
                   <th scope="col">État</th>
@@ -145,6 +147,7 @@ function Articles() {
                       <button type="button" className="name" aria-expanded={a.id === openId}>{a.designation}</button>
                       <div className="ref">{a.reference}</div>
                     </th>
+                    <td className="nowrap">{a.productRef ?? "–"}</td>
                     <td>{a.categoryName ?? "–"}</td>
                     <td className="num" style={{ paddingRight: 34 }}>{a.currentQuantity}</td>
                     <td><StockTag status={a.stockStatus} /></td>
