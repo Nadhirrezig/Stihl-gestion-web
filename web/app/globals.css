@@ -262,10 +262,21 @@ legend { padding: 0 0 10px; font-weight: 700; font-size: 17px; }
 .login-pin .btn:focus-visible, .login-pin input:focus-visible { outline-color: var(--white); }
 
 /* ---------------------------------------------------------------- Étiquettes code-barres */
-.label-preview { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 58mm; max-width: 100%; padding: 8px; margin: 0 auto; border: 1px dashed var(--field); border-radius: 8px; background: var(--white); }
 .label-name { max-width: 100%; font-size: 12px; font-weight: 700; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .label-ref { font-size: 11px; }
-.label-preview svg { max-width: 100%; }
+.print-list { width: 400px; flex: none; position: sticky; top: 24px; max-height: calc(100vh - 48px); padding: 22px; display: flex; flex-direction: column; gap: 18px; }
+.print-lines { min-height: 80px; max-height: 40vh; overflow-y: auto; }
+.print-lines .name { overflow-wrap: anywhere; }
+.print-lines input { width: 68px; height: 44px; text-align: center; font-weight: 700; border: 1px solid var(--field); border-radius: 10px; background: var(--white); }
+@media (max-width: 1240px) {
+  .split-list { flex-direction: column; align-items: stretch; }
+  .split-list > .table-card { flex: none; }
+  .print-list { width: 100%; position: static; max-height: none; order: -1; }
+}
+
+.a4-label { position: relative; width: 38mm; height: 21.2mm; overflow: hidden; }
+.a4-label > div { position: absolute; left: 2mm; top: 1.4mm; width: 34mm; font-size: 7pt; line-height: 3.4mm; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a4-label svg { position: absolute; inset: 0; width: 38mm; height: 21.2mm; }
 
 /* ---------------------------------------------------------------- Impression */
 .print-root { display: none; }
@@ -294,4 +305,8 @@ legend { padding: 0 0 10px; font-weight: 700; font-size: 17px; }
   .print-label { width: 58mm; height: 20mm; margin-bottom: 5mm; display: flex; flex-direction: column; align-items: center; justify-content: center; break-inside: avoid; }
   .print-label .label-name { font-size: 9pt; }
   .print-label .label-ref { font-size: 8pt; }
+
+  /* Planche A4 de 65 étiquettes autocollantes (5 × 13) de 38 × 21,2 mm, à 10 mm du haut et des côtés. */
+  .a4 { width: 210mm; height: 296.9mm; padding: 10mm 10mm 0; overflow: hidden; display: grid; grid-template-columns: repeat(5, 38mm); grid-auto-rows: 21.2mm; align-content: start; }
+  .a4:not(:last-child) { break-after: page; }
 }

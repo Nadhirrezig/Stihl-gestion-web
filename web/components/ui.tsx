@@ -90,11 +90,11 @@ export const SESSION_WORDS: Record<Session["status"], { label: string; tone: Ton
 };
 export const SessionTag = ({ status }: { status: Session["status"] }) => <Tag tone={SESSION_WORDS[status].tone}>{SESSION_WORDS[status].label}</Tag>;
 
-export function SearchBox(props: { label: string; value: string; onChange: (v: string) => void }) {
+export function SearchBox(props: { label: string; value: string; onChange: (v: string) => void; onEnter?: () => void }) {
   return (
     <div className="search">
       <Search size={22} aria-hidden />
-      <input type="search" aria-label={props.label} placeholder={props.label} value={props.value} onChange={(e) => props.onChange(e.target.value)} autoComplete="off" spellCheck={false} />
+      <input type="search" aria-label={props.label} placeholder={props.label} value={props.value} onChange={(e) => props.onChange(e.target.value)} onKeyDown={(e) => e.key === "Enter" && props.onEnter?.()} autoComplete="off" spellCheck={false} />
     </div>
   );
 }

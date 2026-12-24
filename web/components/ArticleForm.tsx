@@ -33,7 +33,7 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [newCategory, setNewCategory] = useState<string | null>(null);
-  const [asking, setAsking] = useState<"archive" | "barcode" | null>(null);
+  const [asking, setAsking] = useState<"archive" | "barcode" | "replace" | null>(null);
   // Création rejouable sans doublon (double clic, réseau coupé pendant l'envoi).
   const [clientUuid] = useState(newKey);
 
@@ -96,6 +96,15 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
       await api(`/articles/${articleId}/barcode`, { body: { value: barcode } });
       setBarcode("");
       notify("Code-barres ajouté.");
+      await existing.reload();
+    });
+
+  const replaceBarcode = () =>
+    run(async () => {
+      await api(`/articles/${articleId}/barcode`, { method: "PUT", body: { value: barcode } });
+      setAsking(null);
+      setBarcode("");
+      notify("Code-barres remplacé.");
       await existing.reload();
     });
 
@@ -220,6 +229,7 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
               {a.barcode ? (
                 <div className="row">
                   <span className="grow" style={{ fontSize: 20, fontWeight: 700 }}>{a.barcode}</span>
+                  <Button variant="secondary" onClick={() => { setBarcode(""); setAsking("replace"); }} disabled={busy}>Remplacer</Button>
                   <Button variant="danger" icon={<Trash2 size={20} aria-hidden />} onClick={() => setAsking("barcode")} disabled={busy}>Retirer</Button>
                 </div>
               ) : (
@@ -272,6 +282,26 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
       {asking === "archive" && (
         <Dialog title="Archiver cet article ?" onClose={() => setAsking(null)} confirm={{ label: "Oui, archiver", onClick: () => archive(true) }}>
           <p>Il quitte la liste et les inventaires. Rien n&apos;est effacé : vous pourrez le remettre.</p>
+        </Dialog>
+      )}
+      {asking === "replace" && (
+        <Dialog
+          title="Remplacer le code-barres ?"
+          onClose={() => { setAsking(null); setBarcode(""); }}
+          confirm={{ label: "Oui, remplacer", onClick: replaceBarcode, disabled: busy || !barcode.trim() }}
+        >
+          <Field label="Nouveau code-barres" help="Scannez le code de la boîte, ou tapez-le.">
+            <input
+              value={barcode}
+              onChange={(e) => setBarcode(e.target.value)}
+              // Le lecteur envoie Entrée après le code : le remplacement attend quand même le bouton.
+              onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
+              maxLength={64}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+          <p>L&apos;ancien code <b>{a?.barcode}</b> ne sera plus reconnu : les étiquettes déjà imprimées avec lui ne marcheront plus.</p>
         </Dialog>
       )}
       {asking === "barcode" && (

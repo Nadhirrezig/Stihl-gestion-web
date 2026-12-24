@@ -60,7 +60,7 @@ Il ajoute seulement les articles dont la Ref° n'existe pas encore : rien n'est 
 - Rôles : Administrateur (tout, non modifiable), Responsable, Opérateur, + rôles personnalisés, un interrupteur par droit (9 droits). L'interface masque, **le serveur refuse**.
 - Registre des mouvements **immuable** (correction = contrepassation), stock **jamais négatif**, articles **jamais supprimés** (archivage).
   Ces règles sont aussi appliquées par PostgreSQL (contraintes et déclencheurs).
-- Suivi à l'unité par n° de série ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
+- Suivi à l'unité par n° de série ; un seul code-barres par article (créé par le serveur ou scanné, remplaçable) ; étiquettes sur planche A4 de 65 (5 × 13, 38 × 21,2 mm) ou rouleau de 58 mm ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
 - **Ref°** (`articles.product_ref`) : vraie référence du produit (ex. `0000-007-3600`), facultative, modifiable et unique. Elle ne remplace pas le numéro `ART-000001`.
 - Clés d'idempotence (UUID) sur mouvements, contrepassations et scans : un renvoi ne crée jamais de doublon.
 - **Un seul inventaire ouvert** à la fois ; il bloque entrées et sorties pour tous les utilisateurs.
