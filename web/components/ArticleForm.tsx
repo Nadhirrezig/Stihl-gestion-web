@@ -15,7 +15,7 @@ const normalize = (raw: string) => raw.replace(/[\u0000-\u001f\u007f-\u009f\s]/g
 /**
  * Création ou modification d'un article.
  * Création : le stock de départ est le nombre de numéros de série saisis.
- * Modification : nom, catégorie, alerte, code-barres, archivage. La quantité ne change jamais ici.
+ * Modification : nom, Ref°, catégorie, alerte, code-barres, archivage. La quantité ne change jamais ici.
  */
 export function ArticleForm({ articleId }: { articleId?: number }) {
   const router = useRouter();
@@ -24,6 +24,7 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
   const existing = useApi<Article>(editing ? `/articles/${articleId}` : null);
   const categories = useApi<Category[]>("/categories?includeInactive=false");
   const [name, setName] = useState("");
+  const [productRef, setProductRef] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [minimum, setMinimum] = useState("0");
   const [barcode, setBarcode] = useState("");
@@ -42,6 +43,7 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
     // Une seule fois : ajouter un code-barres relit la fiche sans effacer la saisie en cours.
     if (!a) return;
     setName(a.designation);
+    setProductRef(a.productRef ?? "");
     setCategoryId(a.categoryId ? String(a.categoryId) : "");
     setMinimum(String(a.minimumQuantity));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -75,7 +77,7 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
   const save = () =>
     run(async () => {
       const min = Number(minimum || "0");
-      const body = { designation: name, categoryId: categoryId ? Number(categoryId) : null, minimumQuantity: min };
+      const body = { designation: name, productRef: productRef.trim() || null, categoryId: categoryId ? Number(categoryId) : null, minimumQuantity: min };
       if (editing) {
         await api(`/articles/${articleId}`, { method: "PATCH", body });
         notify("Article enregistré.");
@@ -141,6 +143,9 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
             <section className="card card-pad">
               <Field label="Nom de l'article">
                 <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus={!editing} />
+              </Field>
+              <Field label="Ref° (facultatif)" help="La référence du produit, par exemple 0000-007-3600.">
+                <input value={productRef} onChange={(e) => setProductRef(e.target.value)} maxLength={64} autoComplete="off" spellCheck={false} />
               </Field>
               <div className="with-btn">
                 <Field label="Catégorie">

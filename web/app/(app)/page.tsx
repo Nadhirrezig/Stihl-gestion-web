@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { LinkButton, PageHead, StockTag, Waiting } from "@/components/ui";
-import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, plural } from "@/lib/format";
+import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, plural, refs } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import { INVENTORY_PERMISSIONS, type Article, type Metrics, type Movement, type Session } from "@/lib/types";
 
@@ -54,7 +54,7 @@ export default function HomePage() {
                   <tbody>
                     {d.alerts.slice(0, 5).map((a) => (
                       <tr key={a.id}>
-                        <th scope="row"><Link className="name" href={`/articles?article=${a.id}`}>{a.designation}</Link><div className="ref">{a.reference}</div></th>
+                        <th scope="row"><Link className="name" href={`/articles?article=${a.id}`}>{a.designation}</Link><div className="ref">{refs(a.productRef, a.reference)}</div></th>
                         <td className="num">{a.currentQuantity}</td>
                         <td className="num num-light">{a.minimumQuantity}</td>
                         <td style={{ paddingLeft: 48 }}><StockTag status={a.stockStatus} /></td>

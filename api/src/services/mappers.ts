@@ -4,7 +4,7 @@ import { stockStatus, MovementTypes, SessionStatusLabels, type MovementType, typ
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 export const articleSelect = `
-  a.id, a.reference, a.designation, a.category_id, c.name AS category_name, a.initial_quantity,
+  a.id, a.reference, a.product_ref, a.designation, a.category_id, c.name AS category_name, a.initial_quantity,
   a.minimum_quantity, a.current_quantity, a.image_path, a.is_active, a.created_at, a.updated_at,
   a.last_stock_movement_at, a.row_version, b.id AS barcode_id, b.raw_value AS barcode
   FROM articles a
@@ -15,6 +15,7 @@ export function toArticle(r: any) {
   return {
     id: r.id,
     reference: r.reference,
+    productRef: r.product_ref ?? null,
     designation: r.designation,
     categoryId: r.category_id,
     categoryName: r.category_name ?? null,
@@ -33,7 +34,7 @@ export function toArticle(r: any) {
 }
 
 export const movementSelect = `
-  m.*, a.reference AS article_reference, a.designation AS article_designation,
+  m.*, a.reference AS article_reference, a.product_ref AS article_product_ref, a.designation AS article_designation,
   u.display_name AS actor_name, s.raw_value AS serial_value
   FROM stock_movements m
   JOIN articles a ON a.id = m.article_id
@@ -46,6 +47,7 @@ export function toMovement(r: any) {
     id: r.id,
     articleId: r.article_id,
     articleReference: r.article_reference,
+    articleProductRef: r.article_product_ref ?? null,
     articleDesignation: r.article_designation,
     type,
     typeLabel: MovementTypes[type].label,
