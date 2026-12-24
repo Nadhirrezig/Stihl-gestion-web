@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { PurchasesToCheck } from "@/components/PurchasesToCheck";
 import { LinkButton, PageHead, StockTag, Waiting } from "@/components/ui";
 import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, plural, refs } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
-import { INVENTORY_PERMISSIONS, type Article, type Metrics, type Movement, type Session } from "@/lib/types";
+import { INVENTORY_PERMISSIONS, type Article, type Metrics, type Movement, type Purchase, type Session } from "@/lib/types";
 
-type Dashboard = { metrics: Metrics; activeSession: Session | null; alerts: Article[] };
+type Dashboard = { metrics: Metrics; activeSession: Session | null; alerts: Article[]; purchasesToCheck: Purchase[] };
 const RECENT = 200;
 
 /** Accueil : ce qui demande une action, puis ce qui vient de bouger. */
@@ -37,6 +38,7 @@ export default function HomePage() {
               )}
             </section>
           )}
+          {can("PURCHASE_CONFIRM") && <PurchasesToCheck purchases={d.purchasesToCheck} />}
           <div className="stats">
             <Link href="/articles" className="card stat"><strong>{formatNumber(d.metrics.activeArticles)}</strong><span>{d.metrics.activeArticles > 1 ? "articles" : "article"} ({plural(d.metrics.totalQuantity, "pièce", "pièces")} en stock)</span></Link>
             <Link href="/articles?etat=bientot-fini" className="card stat"><strong className={d.metrics.lowStockCount ? "t-low" : ""}>{formatNumber(d.metrics.lowStockCount)}</strong><span>bientôt {d.metrics.lowStockCount > 1 ? "finis" : "fini"}</span></Link>

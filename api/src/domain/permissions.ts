@@ -14,7 +14,10 @@ export const Permissions = {
   MANAGE_ARTICLES: { label: "créer ou modifier un article", switchLabel: "Créer et modifier les articles (codes-barres compris)", group: "ARTICLES", configurable: true },
   ARCHIVE_ARTICLES: { label: "archiver un article", switchLabel: "Archiver ou réactiver un article", group: "ARTICLES", configurable: true },
   MANAGE_CATEGORIES: { label: "gérer les catégories", switchLabel: "Gérer les catégories", group: "ARTICLES", configurable: true },
-  STOCK_MOVEMENT: { label: "enregistrer une entrée, une sortie ou un retour", switchLabel: "Entrées, sorties et retours en stock", group: "STOCK", configurable: true },
+  STOCK_MOVEMENT: { label: "enregistrer une sortie ou un retour, ou compter une facture achat", switchLabel: "Sorties, retours et comptage des factures achat", group: "STOCK", configurable: true },
+  DIRECT_STOCK_IN: { label: "faire une entrée sans facture achat", switchLabel: "Entrées en stock sans facture achat", group: "STOCK", configurable: true },
+  PURCHASE_CREATE: { label: "créer ou annuler une facture achat", switchLabel: "Créer et annuler une facture achat", group: "STOCK", configurable: true },
+  PURCHASE_CONFIRM: { label: "confirmer une facture achat", switchLabel: "Confirmer une facture achat (met à jour le stock)", group: "STOCK", configurable: true },
   REVERSE_MOVEMENT: { label: "contrepasser un mouvement", switchLabel: "Contrepasser un mouvement", group: "STOCK", configurable: true },
   INVENTORY_START: { label: "démarrer un inventaire", switchLabel: "Démarrer un inventaire", group: "INVENTORY", configurable: true },
   INVENTORY_COUNT: { label: "compter en inventaire", switchLabel: "Compter pendant un inventaire", group: "INVENTORY", configurable: true },
@@ -59,7 +62,7 @@ export function requirePermission(actor: Actor | null | undefined, permission: P
 
 /** Rôles présents dès l'installation (DefaultRoles.kt). */
 const OPERATOR: Permission[] = ["MANAGE_ARTICLES", "STOCK_MOVEMENT", "INVENTORY_COUNT"];
-const MANAGER: Permission[] = [...OPERATOR, "ARCHIVE_ARTICLES", "MANAGE_CATEGORIES", "REVERSE_MOVEMENT", "INVENTORY_START", "INVENTORY_POST", "INVENTORY_CANCEL"];
+const MANAGER: Permission[] = [...OPERATOR, "ARCHIVE_ARTICLES", "MANAGE_CATEGORIES", "DIRECT_STOCK_IN", "PURCHASE_CREATE", "REVERSE_MOVEMENT", "INVENTORY_START", "INVENTORY_POST", "INVENTORY_CANCEL"];
 export const DEFAULT_ROLES = [
   { name: "Administrateur", isAdmin: true, permissions: CONFIGURABLE_PERMISSIONS },
   { name: "Responsable", isAdmin: false, permissions: MANAGER },
@@ -69,7 +72,7 @@ export const DEFAULT_ADMIN_PIN = "0000";
 
 /**
  * Compte hors ligne partagé par toutes les tablettes (utilisable seulement sans connexion) :
- * usage de base — compter un inventaire déjà ouvert, entrées / sorties / retours, créer des articles.
+ * usage de base — compter un inventaire déjà ouvert, sorties / retours, créer des articles (sans stock de départ).
  * Son rôle est verrouillé : ni modifiable, ni attribuable à un autre compte.
  */
 export const OFFLINE_ROLE = {

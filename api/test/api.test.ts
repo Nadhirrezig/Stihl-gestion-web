@@ -161,6 +161,158 @@ test("Ref° : facultative, modifiable, unique, trouvée par la recherche et envo
   assert.equal((await get(a.body.id)).productRef, null);
 });
 
+/** Compte de test avec un rôle donné : renvoie son jeton. */
+async function signIn(displayName: string, roleName: string, pin: string) {
+  const role = (await call("GET", "/api/roles")).body.find((r: any) => r.name === roleName);
+  const u = await call("POST", "/api/users", { displayName, roleId: role.id, pin });
+  return (await call("POST", "/api/auth/login", { userId: u.body.id, pin }, "")).body.token as string;
+}
+const stockOf = async (articleId: number) => (await call("GET", `/api/articles/${articleId}`)).body.currentQuantity;
+
+test("article par quantité : entrée, sortie, retour, annulation, suivi modifiable seulement sans stock", async () => {
+  const operator = await signIn("Omar", "Opérateur", "1111");
+  const { id: articleId } = (await call("POST", "/api/articles", { designation: "Bougie", productRef: "BG-1", quantity: 5 })).body;
+  assert.equal(await stockOf(articleId), 5);
+  const move = (type: string, quantity: number, token = admin, key = randomUUID()) =>
+    call("POST", "/api/movements", { articleId, type, quantity, reason: "Test", idempotencyKey: key }, token);
+
+  const key = randomUUID();
+  assert.equal((await move("STOCK_OUT", 3, operator, key)).body.balanceAfter, 2);
+  assert.equal((await move("STOCK_OUT", 3, operator, key)).body.replayed, true);
+  assert.equal((await move("STOCK_OUT", 3, operator)).body.error.code, "INSUFFICIENT_STOCK");
+  assert.equal((await move("STOCK_OUT", 0, operator)).body.error.code, "VALIDATION");
+  assert.equal((await move("RETURN_IN", 1, operator)).body.balanceAfter, 3);
+  // Entrée sans facture achat : administrateur et responsable seulement, stock de départ compris.
+  assert.equal((await move("STOCK_IN", 1, operator)).body.error.code, "PERMISSION_DENIED");
+  assert.equal((await call("POST", "/api/articles", { designation: "Interdit", quantity: 1 }, operator)).body.error.code, "PERMISSION_DENIED");
+  assert.equal((await call("POST", "/api/articles", { designation: "Permis" }, operator)).status, 201);
+  assert.equal((await move("STOCK_IN", 10, await signIn("Rym", "Responsable", "2222"))).body.balanceAfter, 13);
+  assert.equal((await call("POST", "/api/movements", { articleId, type: "STOCK_OUT", serialNumbers: ["X"], reason: "x", idempotencyKey: randomUUID() })).body.error.code, "VALIDATION");
+
+  const patch = (trackSerials: boolean) => call("PATCH", `/api/articles/${articleId}`, { designation: "Bougie", minimumQuantity: 0, trackSerials });
+  assert.equal((await patch(true)).body.error.code, "INVALID_STATE");
+  await move("STOCK_OUT", 13);
+  assert.equal((await patch(true)).status, 200);
+  assert.equal((await move("STOCK_IN", 1)).body.error.code, "VALIDATION");
+  // L'ancienne sortie par quantité ne peut plus être annulée : il n'y aurait pas de n° de série.
+  const last = (await call("GET", `/api/movements?articleId=${articleId}&limit=1`)).body[0];
+  assert.equal((await call("POST", `/api/movements/${last.id}/reverse`, { reason: "x", idempotencyKey: randomUUID() })).body.error.code, "INVALID_STATE");
+  assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
+});
+
+test("facture achat : compter, envoyer, renvoyer à corriger, confirmer", async () => {
+  const operator = await signIn("Walid", "Opérateur", "3333");
+  const manager = await signIn("Hela", "Responsable", "4444");
+  const part = (await call("POST", "/api/articles", { designation: "Joint", productRef: "1130-029-0500" })).body.id;
+  const other = (await call("POST", "/api/articles", { designation: "Vis", barcode: "VIS-1" })).body.id;
+  const saw = (await call("POST", "/api/articles", { designation: "MS 180", barcode: "MS180", trackSerials: true })).body.id;
+
+  assert.equal((await call("POST", "/api/purchases", { number: "FA 100" }, operator)).status, 403);
+  assert.equal((await call("POST", "/api/purchases", { number: "  " }, manager)).body.error.code, "VALIDATION");
+  const created = await call("POST", "/api/purchases", { number: "FA 100" }, manager);
+  assert.equal(created.status, 201);
+  assert.match((await call("POST", "/api/purchases", { number: "fa100" })).body.error.message, /existe déjà/);
+  const doc = `/api/purchases/${created.body.id}`;
+  const scan = (code: string, serialForArticleId?: number, eventUuid = randomUUID()) => call("POST", `${doc}/scan`, { code, serialForArticleId, eventUuid }, operator);
+
+  assert.equal((await call("POST", `${doc}/submit`, {}, operator)).body.error.code, "VALIDATION");
+  // Code inconnu : l'article est choisi, le code est gardé, et reconnu au scan suivant.
+  assert.equal((await scan("3401234567890")).body.result, "UNKNOWN_CODE");
+  const picked = await call("POST", `${doc}/lines`, { articleId: part, code: "3401234567890", eventUuid: randomUUID() }, operator);
+  assert.equal(picked.body.barcodeSaved, true);
+  assert.equal(picked.body.line.quantity, 1);
+  const uuid = randomUUID();
+  assert.equal((await scan("3401234567890", undefined, uuid)).body.line.quantity, 2);
+  assert.equal((await scan("3401234567890", undefined, uuid)).body.line.quantity, 2); // renvoi du même scan
+  assert.equal((await scan("1130-029-0500")).body.line.quantity, 3); // la Ref° est reconnue aussi
+  const second = await call("POST", `${doc}/lines`, { articleId: part, code: "AUTRE-CODE", eventUuid: randomUUID() }, operator);
+  assert.equal(second.body.barcodeSaved, false);
+  assert.equal(second.body.line.quantity, 4);
+  await scan("VIS-1");
+  assert.equal((await call("PATCH", `${doc}/lines/${other}`, { quantity: 50 }, operator)).status, 200);
+  assert.equal((await call("PATCH", `${doc}/lines/${other}`, { quantity: 0 }, operator)).body.error.code, "VALIDATION");
+
+  // Machine : le code choisit l'article, puis un n° de série par pièce.
+  assert.equal((await scan("MS180")).body.result, "SERIAL_NEEDED");
+  assert.equal((await scan("SN-1", saw)).body.line.quantity, 1);
+  assert.equal((await scan("sn-1", saw)).body.result, "DUPLICATE_SERIAL");
+  const two = (await scan("SN-2", saw)).body.line;
+  assert.equal(two.quantity, 2);
+  assert.equal((await call("PATCH", `/api/articles/${saw}`, { designation: "MS 180", minimumQuantity: 0, trackSerials: false })).body.error.code, "INVALID_STATE");
+
+  assert.equal((await call("POST", `${doc}/submit`, {}, operator)).status, 200);
+  assert.equal((await scan("VIS-1")).body.error.code, "INVALID_STATE");
+  const sent = (await call("GET", doc)).body;
+  assert.equal(sent.lineCount, 3);
+  assert.equal(sent.totalQuantity, 56);
+  assert.equal(sent.createdByName, "Hela");
+  assert.equal(sent.submittedByName, "Walid");
+  assert.equal((await call("GET", "/api/dashboard")).body.purchasesToCheck.length, 1);
+  assert.equal(await stockOf(part), 0);
+
+  const confirm = (submittedAt: string, token = admin) => call("POST", `${doc}/confirm`, { submittedAt }, token);
+  assert.equal((await confirm(sent.submittedAt, manager)).status, 403);
+  assert.equal((await call("POST", `${doc}/cancel`, {}, manager)).body.error.code, "INVALID_STATE");
+  assert.equal((await call("POST", `${doc}/return`, { note: " " })).body.error.code, "VALIDATION");
+  assert.equal((await call("POST", `${doc}/return`, { note: "Il manque une MS 180" })).status, 200);
+  assert.equal((await call("GET", doc)).body.returnNote, "Il manque une MS 180");
+  await call("DELETE", `${doc}/lines/${saw}/serials/${two.serials[0].id}`, undefined, operator);
+  assert.equal((await scan("SN-3", saw)).body.line.quantity, 2);
+  await call("DELETE", `${doc}/lines/${other}`, undefined, operator);
+  await call("POST", `${doc}/submit`, {}, operator);
+
+  // La page de l'administrateur date d'avant la correction : il doit revoir le comptage.
+  assert.equal((await confirm(sent.submittedAt)).body.error.code, "INVALID_STATE");
+  const again = (await call("GET", doc)).body.submittedAt;
+  const session = await call("POST", "/api/inventory/sessions", {});
+  assert.equal((await confirm(again)).body.error.code, "INVENTORY_IN_PROGRESS");
+  await call("POST", `/api/inventory/sessions/${session.body.id}/cancel`);
+  assert.deepEqual((await confirm(again)).body, { alreadyPosted: false });
+  assert.deepEqual((await confirm(again)).body, { alreadyPosted: true });
+  assert.deepEqual([await stockOf(part), await stockOf(other), await stockOf(saw)], [4, 0, 2]);
+  const [entry] = (await call("GET", `/api/movements?articleId=${part}`)).body;
+  assert.equal(entry.type, "STOCK_IN");
+  assert.equal(entry.quantity, 4);
+  assert.equal(entry.referenceDocument, "FA 100");
+  const serials = (await call("GET", `/api/articles/${saw}`)).body.serials.map((s: any) => s.value);
+  assert.deepEqual(serials, ["SN-2", "SN-3"]);
+  await assert.rejects(pool.query("UPDATE purchase_lines SET quantity = 9"), /FACTURE_VERROUILLEE/);
+
+  // Numéro libéré quand le document est annulé.
+  const typo = await call("POST", "/api/purchases", { number: "FA 101" }, manager);
+  assert.equal((await call("POST", `/api/purchases/${typo.body.id}/cancel`, {}, manager)).status, 200);
+  assert.equal((await call("POST", "/api/purchases", { number: "FA 101" }, manager)).status, 201);
+  assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
+});
+
+test("inventaire par quantité : +1 par scan, nombre saisi, annulation du dernier, validation", async () => {
+  const a = (await call("POST", "/api/articles", { designation: "Huile", barcode: "HUILE", quantity: 10 })).body.id;
+  const b = (await call("POST", "/api/articles", { designation: "Graisse", productRef: "GR-9", quantity: 4 })).body.id;
+  const sid = (await call("POST", "/api/inventory/sessions", {})).body.id;
+  const scan = async (code: string) => (await call("POST", `/api/inventory/sessions/${sid}/scan`, { code, eventUuid: randomUUID() })).body;
+  const count = async (articleId: number, quantity: number) =>
+    (await call("POST", `/api/inventory/sessions/${sid}/count`, { articleId, quantity, eventUuid: randomUUID() })).body;
+  const undo = async () => (await call("POST", `/api/inventory/sessions/${sid}/undo`)).body.countedQuantity;
+  assert.equal((await scan("HUILE")).result, "ACCEPTED");
+  assert.equal((await scan("HUILE")).countedQuantity, 2);
+  assert.equal((await count(a, 12)).countedQuantity, 12);
+  assert.equal(await undo(), 2);
+  assert.equal(await undo(), 1);
+  assert.equal((await count(a, 12)).countedQuantity, 12);
+  await scan("GR-9");
+  assert.equal((await count(b, 0)).countedQuantity, 0);
+  // Hors ligne, un nombre saisi part en écart : il s'ajoute à ce qui a été compté entre-temps.
+  const pushed = await call("POST", "/api/sync/push", {
+    deviceId: "tab-q",
+    operations: [{ opId: randomUUID(), type: "inventory.count", data: { sessionId: sid, articleId: a, delta: 3, eventUuid: randomUUID() } }],
+  });
+  assert.equal(pushed.body.results[0].result.countedQuantity, 15);
+  await call("POST", `/api/inventory/sessions/${sid}/finish`);
+  assert.equal((await call("POST", `/api/inventory/sessions/${sid}/post`, {})).body.adjustments, 2);
+  assert.deepEqual([await stockOf(a), await stockOf(b)], [15, 0]);
+  assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
+});
+
 test("la base refuse elle-même de modifier ou supprimer le registre", async () => {
   await assert.rejects(pool.query("UPDATE stock_movements SET quantity = 5"), /MOUVEMENT_IMMUABLE/);
   await assert.rejects(pool.query("DELETE FROM stock_movements"), /MOUVEMENT_IMMUABLE/);
@@ -304,13 +456,17 @@ test("compte hors ligne partagé : utilisable seulement pour la synchronisation,
   const pushed = await call("POST", "/api/sync/push", {
     deviceId: "tab-2",
     operations: [
-      { opId: randomUUID(), type: "article.create", tempId: "tmp:x", data: { designation: "Ajout hors ligne", serialNumbers: ["OFF-1", "OFF-2"] } },
-      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:x", movementType: "STOCK_OUT", serialNumbers: ["OFF-2"], reason: "Correction", idempotencyKey: randomUUID() } },
+      { opId: randomUUID(), type: "article.create", tempId: "tmp:x", data: { designation: "Ajout hors ligne" } },
+      { opId: randomUUID(), type: "article.create", tempId: "tmp:y", data: { designation: "Avec stock", quantity: 2 } },
+      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:x", movementType: "STOCK_IN", quantity: 2, idempotencyKey: randomUUID() } },
+      { opId: randomUUID(), type: "movement.record", data: { articleId: "tmp:x", movementType: "RETURN_IN", quantity: 1, reason: "Correction", idempotencyKey: randomUUID() } },
     ],
   }, t);
-  assert.deepEqual(pushed.body.results.map((r: any) => r.status), ["APPLIED", "APPLIED"]);
+  // Une entrée sans facture achat (stock de départ compris) demande un compte administrateur ou responsable.
+  assert.deepEqual(pushed.body.results.map((r: any) => r.error?.code ?? r.status), ["APPLIED", "PERMISSION_DENIED", "PERMISSION_DENIED", "APPLIED"]);
   const id = pushed.body.idMap["tmp:x"];
   const history = await call("GET", `/api/movements?articleId=${id}`);
+  assert.equal(history.body.length, 1);
   assert.ok(history.body.every((m: any) => m.actorName === offline.displayName));
 
   // Rôle et compte verrouillés.

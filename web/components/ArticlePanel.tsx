@@ -50,6 +50,7 @@ export function ArticlePanel({ id, onClose }: { id: number; onClose: () => void 
             <div><dt>Ref°</dt><dd>{a.productRef ?? "–"}</dd></div>
             <div><dt>Alerte à partir de</dt><dd>{a.minimumQuantity}</dd></div>
             <div><dt>Catégorie</dt><dd>{a.categoryName ?? "–"}</dd></div>
+            {a.trackSerials && <div><dt>N° de série</dt><dd>Un par pièce</dd></div>}
             <div><dt>Code-barres</dt><dd>{a.barcode ?? "Pas de code-barres"}</dd></div>
           </dl>
           {recent.length > 0 && (

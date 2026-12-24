@@ -4,7 +4,7 @@ import { DomainError } from "../domain/errors.js";
 import { MANUAL_TYPES, type MovementType } from "../domain/model.js";
 import { createArticleIn } from "./articles.js";
 import { recordIn } from "./ledger.js";
-import { scanIn } from "./inventory.js";
+import { scanIn, setCountIn } from "./inventory.js";
 import { offlineAccountForDevices } from "./users.js";
 
 /**
@@ -36,6 +36,8 @@ const ArticleCreateOp = z.object({
     categoryId: z.number().int().positive().nullable().optional(),
     minimumQuantity: z.number().int().default(0),
     barcode: z.string().nullable().optional(),
+    trackSerials: z.boolean().optional(),
+    quantity: z.number().int().optional(),
     serialNumbers: z.array(z.string()).default([]),
     clientCreatedAt: isoDate,
   }),
@@ -47,7 +49,8 @@ const MovementRecordOp = z.object({
   data: z.object({
     articleId: idOrTemp,
     movementType: z.enum(MANUAL_TYPES as [MovementType, ...MovementType[]]),
-    serialNumbers: z.array(z.string()).min(1),
+    quantity: z.number().int().nullable().optional(),
+    serialNumbers: z.array(z.string()).default([]),
     reason: z.string().nullable().optional(),
     referenceDocument: z.string().nullable().optional(),
     idempotencyKey: z.string().min(8),
@@ -67,9 +70,21 @@ const InventoryScanOp = z.object({
   }),
 });
 
+/** Nombre saisi à la main pour un article compté par quantité, en écart avec ce que la tablette affichait. */
+const InventoryCountOp = z.object({
+  opId: z.string().uuid(),
+  type: z.literal("inventory.count"),
+  data: z.object({
+    sessionId: z.number().int().positive(),
+    articleId: idOrTemp,
+    delta: z.number().int(),
+    eventUuid: z.string().uuid(),
+  }),
+});
+
 export const SyncPushBody = z.object({
   deviceId: z.string().min(1).max(100),
-  operations: z.array(z.discriminatedUnion("type", [ArticleCreateOp, MovementRecordOp, InventoryScanOp])).max(1000),
+  operations: z.array(z.discriminatedUnion("type", [ArticleCreateOp, MovementRecordOp, InventoryScanOp, InventoryCountOp])).max(1000),
 });
 export type SyncPushBody = z.infer<typeof SyncPushBody>;
 
@@ -123,6 +138,7 @@ export async function push(actorId: number, body: SyncPushBody) {
             const r = await recordIn(db, actorId, {
               articleId: resolve(op.data.articleId)!,
               type: op.data.movementType,
+              quantity: op.data.quantity,
               serialNumbers: op.data.serialNumbers,
               reason: op.data.reason,
               referenceDocument: op.data.referenceDocument,
@@ -136,6 +152,15 @@ export async function push(actorId: number, body: SyncPushBody) {
             const r = await scanIn(db, actorId, op.data.sessionId, {
               code: op.data.code,
               currentArticleId: resolve(op.data.currentArticleId ?? null) ?? null,
+              eventUuid: op.data.eventUuid,
+              deviceId: body.deviceId,
+            });
+            return { status: "APPLIED", result: r } as const;
+          }
+          case "inventory.count": {
+            const r = await setCountIn(db, actorId, op.data.sessionId, {
+              articleId: resolve(op.data.articleId)!,
+              delta: op.data.delta,
               eventUuid: op.data.eventUuid,
               deviceId: body.deviceId,
             });
@@ -171,7 +196,7 @@ const TABLES: { name: string; columns: string }[] = [
   // La connexion hors ligne demandera un appareil enregistré (à concevoir), pas un simple jeton utilisateur.
   { name: "users", columns: "id, display_name, role_id, is_active, must_change_pin, is_offline_account, updated_at" },
   { name: "categories", columns: "id, name, is_active, updated_at" },
-  { name: "articles", columns: "id, reference, product_ref, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path, is_active, created_at, updated_at, last_stock_movement_at, client_uuid" },
+  { name: "articles", columns: "id, reference, product_ref, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path, is_active, created_at, updated_at, last_stock_movement_at, client_uuid, track_serials" },
   { name: "barcodes", columns: "id, article_id, raw_value, normalized_value, symbology, created_at" },
   { name: "serial_numbers", columns: "id, article_id, raw_value, normalized_value, status, created_at, updated_at" },
   { name: "inventory_sessions", columns: "id, reference, status, started_at, finished_at, posted_at, cancelled_at, started_by_user_id, posted_by_user_id, notes" },

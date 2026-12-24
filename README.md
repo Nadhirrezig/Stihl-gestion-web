@@ -47,6 +47,8 @@ Il ajoute seulement les articles dont la Ref° n'existe pas encore : rien n'est 
 | Créer et modifier un article, imprimer les étiquettes | oui | oui |
 | Entrées, sorties, scanner, compter | non | oui |
 | Commencer, vérifier et valider un inventaire | oui | oui |
+| Créer une facture achat, la confirmer ou la renvoyer | oui | non |
+| Compter une facture achat (scanner les articles) | non | oui |
 | Imprimer une liste (A4) ou l'exporter (Excel) | oui | non |
 | Utilisateurs, rôles, clé des tablettes | oui (administrateur) | comptes et rôles seulement |
 
@@ -54,13 +56,27 @@ Il ajoute seulement les articles dont la Ref° n'existe pas encore : rien n'est 
 - **Imprimer** et **Exporter (Excel)** donnent exactement les lignes affichées, avec la recherche et le filtre choisis.
 - Les fichiers Excel et les feuilles A4 sont faits par le navigateur : rien à installer sur le serveur.
 
+## Facture achat : entrée en stock avec un document
+
+1. **Site web** : un administrateur ou un responsable crée la facture avec son seul numéro (« N° Facture achat », utilisable une fois).
+2. **Tablette** : l'utilisateur l'ouvre et scanne. Premier scan = nouvelle ligne, même code encore = +1. La quantité se corrige à la main.
+   Code inconnu : il choisit l'article, et le code devient le code-barres de cet article.
+3. **Tablette** : il envoie la facture. Elle n'est plus modifiable.
+4. **Site web** : l'administrateur confirme (le stock est mis à jour) ou renvoie la facture avec ce qu'il faut corriger.
+
+- Le droit de confirmer est réservé à l'administrateur, qui peut le donner à un autre rôle.
+- Pendant un inventaire, on peut compter une facture mais pas la confirmer. Le comptage demande la connexion au serveur.
+- Une **entrée sans facture achat** (stock de départ d'un nouvel article compris) demande le droit « Entrées en stock sans facture achat » : administrateur et responsable.
+
+Un article se compte **par quantité**. Pour une machine, cochez « N° de série » sur l'article (possible quand son stock est à 0) : chaque pièce a alors son numéro, à l'entrée, à la sortie, au retour et en inventaire.
+
 ## Règles reprises de l'application Android (schéma v3)
 
 - Connexion : toucher son nom, code PIN de 4 à 6 chiffres ; 5 codes faux → compte bloqué 30 s. Empreinte PBKDF2 **identique** à la tablette (testé).
-- Rôles : Administrateur (tout, non modifiable), Responsable, Opérateur, + rôles personnalisés, un interrupteur par droit (9 droits). L'interface masque, **le serveur refuse**.
+- Rôles : Administrateur (tout, non modifiable), Responsable, Opérateur, + rôles personnalisés, un interrupteur par droit (12 droits). L'interface masque, **le serveur refuse**.
 - Registre des mouvements **immuable** (correction = contrepassation), stock **jamais négatif**, articles **jamais supprimés** (archivage).
   Ces règles sont aussi appliquées par PostgreSQL (contraintes et déclencheurs).
-- Suivi à l'unité par n° de série ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
+- Stock par quantité, ou à l'unité par n° de série si l'article est réglé ainsi ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
 - **Ref°** (`articles.product_ref`) : vraie référence du produit (ex. `0000-007-3600`), facultative, modifiable et unique. Elle ne remplace pas le numéro `ART-000001`.
 - Clés d'idempotence (UUID) sur mouvements, contrepassations et scans : un renvoi ne crée jamais de doublon.
 - **Un seul inventaire ouvert** à la fois ; il bloque entrées et sorties pour tous les utilisateurs.

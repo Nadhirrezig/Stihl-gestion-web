@@ -5,7 +5,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 export const articleSelect = `
   a.id, a.reference, a.product_ref, a.designation, a.category_id, c.name AS category_name, a.initial_quantity,
-  a.minimum_quantity, a.current_quantity, a.image_path, a.is_active, a.created_at, a.updated_at,
+  a.minimum_quantity, a.current_quantity, a.image_path, a.is_active, a.track_serials, a.created_at, a.updated_at,
   a.last_stock_movement_at, a.row_version, b.id AS barcode_id, b.raw_value AS barcode
   FROM articles a
   LEFT JOIN categories c ON c.id = a.category_id
@@ -25,6 +25,7 @@ export function toArticle(r: any) {
     stockStatus: stockStatus(r.current_quantity, r.minimum_quantity),
     imagePath: r.image_path,
     isActive: r.is_active,
+    trackSerials: r.track_serials,
     barcode: r.barcode ?? null,
     barcodeId: r.barcode_id ?? null,
     createdAt: iso(r.created_at),
@@ -60,6 +61,7 @@ export function toMovement(r: any) {
     serialNumberId: r.serial_number_id,
     serialNumber: r.serial_value ?? null,
     inventorySessionId: r.inventory_session_id,
+    purchaseDocumentId: r.purchase_document_id,
     reversalOfMovementId: r.reversal_of_movement_id,
     reversedByMovementId: r.reversed_by ?? null,
     idempotencyKey: r.idempotency_key,

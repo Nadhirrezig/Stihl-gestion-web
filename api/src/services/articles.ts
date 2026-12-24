@@ -6,7 +6,7 @@ import { escapeLike, Normalizer } from "../domain/normalizer.js";
 import { Validators } from "../domain/validators.js";
 import { requireActor } from "./actors.js";
 import { requireActiveCategory } from "./categories.js";
-import { postMovement, requireSerialNotArticleCode } from "./ledger.js";
+import { ensureNoActiveInventory, postMovement, requireSerialNotArticleCode } from "./ledger.js";
 import { articleSelect, toArticle, toSerial } from "./mappers.js";
 
 /** Fiches articles (reprise de ArticleRepository.kt). */
@@ -71,7 +71,12 @@ export type NewArticleInput = {
   categoryId?: number | null;
   minimumQuantity: number;
   barcode?: string | null;
-  serialNumbers: string[];
+  /** Suivi par n° de série (machines). Absent : oui seulement si des n° sont donnés (anciennes tablettes). */
+  trackSerials?: boolean;
+  /** Stock de départ d'un article compté par quantité. */
+  quantity?: number;
+  /** Stock de départ d'un article suivi par n° de série. */
+  serialNumbers?: string[];
   imagePath?: string | null;
   /** Création hors ligne : UUID choisi par la tablette, rejouer la création ne crée pas de doublon. */
   clientUuid?: string | null;
@@ -86,7 +91,7 @@ async function ensureProductRefFree(db: Db, productRef: string, exceptId: number
   }
 }
 
-async function ensureBarcodeFree(db: Db, raw: string, normalized: string) {
+export async function ensureBarcodeFree(db: Db, raw: string, normalized: string) {
   const owner = (await db.query(
     "SELECT a.reference FROM barcodes b JOIN articles a ON a.id = b.article_id WHERE b.normalized_value = $1",
     [normalized],
@@ -100,8 +105,8 @@ async function ensureBarcodeFree(db: Db, raw: string, normalized: string) {
 }
 
 /**
- * Création atomique : article + code-barres (au plus un) + n° de série + un mouvement OPENING_BALANCE
- * par n° de série. La référence ART-000001 est attribuée ici, par le serveur uniquement.
+ * Création atomique : article + code-barres (au plus un) + stock de départ (mouvement OPENING_BALANCE,
+ * un par n° de série si l'article est suivi ainsi). La référence ART-000001 est attribuée ici, par le serveur uniquement.
  */
 export async function createArticleIn(db: Db, actorId: number, input: NewArticleInput): Promise<{ id: number; reference: string; replayed: boolean }> {
   if (input.clientUuid) {
@@ -124,47 +129,75 @@ export async function createArticleIn(db: Db, actorId: number, input: NewArticle
     await requireSerialNotArticleCode(db, raw, normalized);
   }
 
+  const trackSerials = input.trackSerials ?? serials.length > 0;
+  if (!trackSerials && serials.length) throw Errors.validation("Cet article se compte par quantité : pas de n° de série.");
+  if (trackSerials && input.quantity) throw Errors.validation("Cet article est suivi par n° de série : saisissez le n° de chaque pièce.");
+  const opening = trackSerials ? serials.length : Validators.nonNegativeQuantity(input.quantity ?? 0, "Le stock de départ");
+  // Un stock de départ est une entrée sans facture achat : même droit.
+  if (opening > 0) await requireActor(db, actorId, "DIRECT_STOCK_IN");
+
   const seq = (await db.query("SELECT nextval('article_ref_seq')::int AS n")).rows[0].n;
   const reference = articleReference(seq);
   const { rows } = await db.query(
     `INSERT INTO articles(reference, product_ref, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path,
-                          client_uuid, device_id)
-     VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9) RETURNING id`,
-    [reference, productRef, designation, input.categoryId ?? null, serials.length, minimum, input.imagePath ?? null, input.clientUuid ?? null, input.deviceId ?? null],
+                          client_uuid, device_id, track_serials)
+     VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10) RETURNING id`,
+    [reference, productRef, designation, input.categoryId ?? null, opening, minimum, input.imagePath ?? null, input.clientUuid ?? null, input.deviceId ?? null,
+      trackSerials],
   );
   const articleId: number = rows[0].id;
   if (barcode) {
     await db.query("INSERT INTO barcodes(article_id, raw_value, normalized_value) VALUES ($1,$2,$3)", [articleId, barcode.raw, barcode.normalized]);
   }
+  const open = (serialNumberId: number | null, quantity: number) =>
+    postMovement(db, {
+      articleId,
+      type: "OPENING_BALANCE",
+      quantity,
+      delta: quantity,
+      actorId: actor.id,
+      reason: "Création de la fiche",
+      referenceDocument: null,
+      serialNumberId,
+      idempotencyKey: serialNumberId ? `OPEN-${articleId}-S${serialNumberId}` : `OPEN-${articleId}`,
+      deviceId: input.deviceId,
+      clientCreatedAt: input.clientCreatedAt,
+    });
+  if (!trackSerials && opening > 0) await open(null, opening);
   for (const { raw, normalized } of serials) {
     const serialId = (await db.query(
       "INSERT INTO serial_numbers(article_id, raw_value, normalized_value, status) VALUES ($1,$2,$3,'IN_STOCK') RETURNING id",
       [articleId, raw, normalized],
     )).rows[0].id;
-    await postMovement(db, {
-      articleId,
-      type: "OPENING_BALANCE",
-      quantity: 1,
-      delta: 1,
-      actorId: actor.id,
-      reason: "Création de la fiche",
-      referenceDocument: null,
-      serialNumberId: serialId,
-      idempotencyKey: `OPEN-${articleId}-S${serialId}`,
-      deviceId: input.deviceId,
-      clientCreatedAt: input.clientCreatedAt,
-    });
+    await open(serialId, 1);
   }
   return { id: articleId, reference, replayed: false };
 }
 
 export const createArticle = (actorId: number, input: NewArticleInput) => tx((db) => createArticleIn(db, actorId, input));
 
+/**
+ * Passer un article de « par quantité » à « par n° de série » (ou l'inverse) : seulement sans stock, hors
+ * inventaire et hors facture achat en cours, pour que quantité et n° de série restent toujours d'accord.
+ */
+async function ensureTrackingCanChange(db: Db, article: any) {
+  if (article.current_quantity > 0) {
+    throw Errors.invalidState(`Le suivi par n° de série se change seulement quand le stock est à 0 (il reste ${article.current_quantity}).`);
+  }
+  await ensureNoActiveInventory(db);
+  const open = (await db.query(
+    `SELECT d.number FROM purchase_lines l JOIN purchase_documents d ON d.id = l.document_id
+      WHERE l.article_id = $1 AND d.status IN ('COUNTING', 'SUBMITTED') LIMIT 1`,
+    [article.id],
+  )).rows[0];
+  if (open) throw Errors.invalidState(`Cet article est dans la facture achat ${open.number}, pas encore confirmée : terminez-la d'abord.`);
+}
+
 /** Informations descriptives uniquement : la quantité ne se modifie jamais ici. */
 export async function updateArticle(
   actorId: number,
   id: number,
-  input: { designation: string; productRef?: string | null; categoryId?: number | null; minimumQuantity: number; imagePath?: string | null },
+  input: { designation: string; productRef?: string | null; categoryId?: number | null; minimumQuantity: number; imagePath?: string | null; trackSerials?: boolean },
 ) {
   await tx(async (db) => {
     await requireActor(db, actorId, "MANAGE_ARTICLES");
@@ -177,12 +210,14 @@ export async function updateArticle(
     const categoryId = input.categoryId ?? null;
     if (categoryId && categoryId !== current.category_id) await requireActiveCategory(db, categoryId);
     const imagePath = input.imagePath === undefined ? current.image_path : input.imagePath;
-    const changed = designation !== current.designation || productRef !== current.product_ref || categoryId !== current.category_id ||
+    const trackSerials = input.trackSerials ?? current.track_serials;
+    if (trackSerials !== current.track_serials) await ensureTrackingCanChange(db, current);
+    const changed = trackSerials !== current.track_serials || designation !== current.designation || productRef !== current.product_ref || categoryId !== current.category_id ||
       minimum !== current.minimum_quantity || imagePath !== current.image_path;
     if (changed) {
       await db.query(
-        "UPDATE articles SET designation = $2, category_id = $3, minimum_quantity = $4, image_path = $5, product_ref = $6, updated_at = now() WHERE id = $1",
-        [id, designation, categoryId, minimum, imagePath, productRef],
+        "UPDATE articles SET designation = $2, category_id = $3, minimum_quantity = $4, image_path = $5, product_ref = $6, track_serials = $7, updated_at = now() WHERE id = $1",
+        [id, designation, categoryId, minimum, imagePath, productRef, trackSerials],
       );
     }
   });
@@ -272,14 +307,24 @@ export async function generateMissingBarcodes(actorId: number) {
   });
 }
 
-/** Identifie un code : code-barres, puis référence interne, puis n° de série. */
+/** Article désigné par un code : son code-barres, sa référence ART-…, ou sa Ref°. */
+export async function findByCode(db: Pick<Db, "query">, normalized: string) {
+  return (await db.query(
+    `SELECT a.*, b.id AS barcode_id, b.raw_value AS barcode FROM articles a LEFT JOIN barcodes b ON b.article_id = a.id
+      WHERE b.normalized_value = $1 OR upper(a.reference) = $1 OR upper(a.product_ref) = $1
+      ORDER BY (b.normalized_value = $1) DESC NULLS LAST, (upper(a.reference) = $1) DESC LIMIT 1`,
+    [normalized],
+  )).rows[0];
+}
+
+/** Identifie un code : code-barres, puis référence interne ou Ref°, puis n° de série. */
 export async function lookup(raw: string) {
   const normalized = Normalizer.code(raw ?? "");
   if (!normalized) return { status: "UNKNOWN" as const, rawValue: raw, matches: [] };
   const matches: { article: ReturnType<typeof toArticle>; matchedBy: string; serial?: ReturnType<typeof toSerial> }[] = [];
   const byBarcode = (await query(`SELECT ${articleSelect} WHERE b.normalized_value = $1`, [normalized]))[0];
   if (byBarcode) matches.push({ article: toArticle(byBarcode), matchedBy: "Code-barres" });
-  const byRef = (await query(`SELECT ${articleSelect} WHERE upper(a.reference) = $1`, [normalized]))[0];
+  const byRef = (await query(`SELECT ${articleSelect} WHERE upper(a.reference) = $1 OR upper(a.product_ref) = $1 ORDER BY (upper(a.reference) = $1) DESC`, [normalized]))[0];
   if (byRef && !matches.some((m) => m.article.id === byRef.id)) matches.push({ article: toArticle(byRef), matchedBy: "Référence" });
   const serials = await query("SELECT * FROM serial_numbers WHERE normalized_value = $1", [normalized]);
   for (const s of serials) {

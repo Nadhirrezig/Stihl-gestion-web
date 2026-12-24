@@ -1,7 +1,7 @@
 import { tx, query, STOCK_LOCK, type Db } from "../db/pool.js";
 import { Errors } from "../domain/errors.js";
 import { MANUAL_TYPES, MovementTypes, type MovementType } from "../domain/model.js";
-import { Validators } from "../domain/validators.js";
+import { Validators, type CodePair } from "../domain/validators.js";
 import { requireActor } from "./actors.js";
 import { movementSelect, toMovement } from "./mappers.js";
 
@@ -19,7 +19,10 @@ import { movementSelect, toMovement } from "./mappers.js";
 export type MovementRequest = {
   articleId: number;
   type: MovementType;
-  serialNumbers: string[];
+  /** Article compté par quantité. */
+  quantity?: number | null;
+  /** Article suivi par n° de série : un n° par pièce. */
+  serialNumbers?: string[];
   reason?: string | null;
   referenceDocument?: string | null;
   /** UUID choisi par le client : rejouer la même demande ne crée rien de plus. */
@@ -41,6 +44,7 @@ type PostInput = {
   referenceDocument: string | null;
   serialNumberId?: number | null;
   inventorySessionId?: number | null;
+  purchaseDocumentId?: number | null;
   reversalOf?: number | null;
   idempotencyKey: string | null;
   deviceId?: string | null;
@@ -57,12 +61,12 @@ export async function postMovement(db: Db, input: PostInput) {
   const { rows } = await db.query(
     `INSERT INTO stock_movements(article_id, movement_type, quantity, quantity_delta, balance_before, balance_after, reason,
         reference_document, serial_number_id, inventory_session_id, reversal_of_movement_id, idempotency_key, actor_user_id,
-        device_id, client_created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id, created_at`,
+        device_id, client_created_at, purchase_document_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id, created_at`,
     [
       input.articleId, input.type, input.quantity, input.delta, before, after, input.reason, input.referenceDocument,
       input.serialNumberId ?? null, input.inventorySessionId ?? null, input.reversalOf ?? null, input.idempotencyKey,
-      input.actorId, input.deviceId ?? null, input.clientCreatedAt ?? null,
+      input.actorId, input.deviceId ?? null, input.clientCreatedAt ?? null, input.purchaseDocumentId ?? null,
     ],
   );
   await db.query("UPDATE articles SET current_quantity = $2, last_stock_movement_at = $3 WHERE id = $1", [
@@ -105,7 +109,36 @@ async function findReplay(db: Pick<Db, "query">, key: string) {
   return rows;
 }
 
-/** Entrée, sortie ou retour saisi par un utilisateur : un mouvement par n° de série. Atomique et idempotent. */
+/**
+ * Entrée d'une pièce avec son n° de série : nouveau n°, ou n° déjà connu qui revient en stock.
+ * Refuse un n° déjà en stock pour cet article. Ne touche pas au solde.
+ */
+export async function serialIntoStock(db: Db, articleId: number, { raw, normalized }: CodePair, warnings: string[] = []): Promise<number> {
+  const existing = (await db.query(
+    "SELECT * FROM serial_numbers WHERE article_id = $1 AND normalized_value = $2 FOR UPDATE",
+    [articleId, normalized],
+  )).rows[0];
+  if (existing) {
+    if (existing.status === "IN_STOCK") throw Errors.duplicateSerial(`Le n° de série ${raw} est déjà en stock pour cet article.`);
+    await db.query("UPDATE serial_numbers SET status = 'IN_STOCK', updated_at = now() WHERE id = $1", [existing.id]);
+    return existing.id;
+  }
+  await requireSerialNotArticleCode(db, raw, normalized);
+  const elsewhere = (await db.query(
+    "SELECT a.reference FROM serial_numbers s JOIN articles a ON a.id = s.article_id WHERE s.normalized_value = $1 AND s.article_id <> $2",
+    [normalized, articleId],
+  )).rows;
+  if (elsewhere.length) warnings.push(`Attention : le n° ${raw} existe aussi sur ${elsewhere.map((r) => r.reference).join(", ")}.`);
+  return (await db.query(
+    "INSERT INTO serial_numbers(article_id, raw_value, normalized_value, status) VALUES ($1,$2,$3,'IN_STOCK') RETURNING id",
+    [articleId, raw, normalized],
+  )).rows[0].id;
+}
+
+/**
+ * Entrée, sortie ou retour saisi par un utilisateur. Article compté par quantité : un seul mouvement ;
+ * article suivi par n° de série : un mouvement par n°. Atomique et idempotent.
+ */
 export async function recordMovement(actorId: number, request: MovementRequest): Promise<MovementResult> {
   try {
     return await tx((db) => recordIn(db, actorId, request));
@@ -128,7 +161,7 @@ export async function recordIn(db: Db, actorId: number, request: MovementRequest
       replayed: true,
     };
   }
-  const actor = await requireActor(db, actorId, "STOCK_MOVEMENT");
+  const actor = await requireActor(db, actorId, request.type === "STOCK_IN" ? "DIRECT_STOCK_IN" : "STOCK_MOVEMENT");
   if (!MANUAL_TYPES.includes(request.type)) throw Errors.validation("Ce type de mouvement ne peut pas être saisi manuellement.");
   await ensureNoActiveInventory(db);
   const article = (await db.query("SELECT * FROM articles WHERE id = $1", [request.articleId])).rows[0];
@@ -137,7 +170,27 @@ export async function recordIn(db: Db, actorId: number, request: MovementRequest
   const reason = request.type === "STOCK_IN" ? Validators.optionalText(request.reason) : Validators.requiredReason(request.reason);
   const document = Validators.optionalText(request.referenceDocument);
 
-  const values = Validators.serialList(request.serialNumbers);
+  if (!article.track_serials) {
+    if (request.serialNumbers?.length) {
+      throw Errors.validation("Cet article se compte par quantité, sans n° de série. Si la tablette demande des n° de série, mettez l'application à jour.");
+    }
+    const quantity = Validators.positiveQuantity(request.quantity);
+    const posted = await postMovement(db, {
+      articleId: article.id,
+      type: request.type,
+      quantity,
+      delta: MovementTypes[request.type].direction * quantity,
+      actorId: actor.id,
+      reason,
+      referenceDocument: document,
+      idempotencyKey: request.idempotencyKey,
+      deviceId: request.deviceId,
+      clientCreatedAt: request.clientCreatedAt,
+    });
+    return { movementIds: [posted.id], balanceBefore: posted.balanceBefore, balanceAfter: posted.balanceAfter, warnings: [], replayed: false };
+  }
+
+  const values = Validators.serialList(request.serialNumbers ?? []);
   if (!values.length) throw Errors.validation("Saisissez ou scannez au moins un numéro de série.");
   const warnings: string[] = [];
   const created: { id: number; balanceBefore: number; balanceAfter: number }[] = [];
@@ -154,22 +207,7 @@ export async function recordIn(db: Db, actorId: number, request: MovementRequest
     };
     switch (request.type) {
       case "STOCK_IN":
-        if (!existing) {
-          await requireSerialNotArticleCode(db, raw, normalized);
-          const elsewhere = (await db.query(
-            "SELECT a.reference FROM serial_numbers s JOIN articles a ON a.id = s.article_id WHERE s.normalized_value = $1 AND s.article_id <> $2",
-            [normalized, article.id],
-          )).rows;
-          if (elsewhere.length) warnings.push(`Attention : le n° ${raw} existe aussi sur ${elsewhere.map((r) => r.reference).join(", ")}.`);
-          serialId = (await db.query(
-            "INSERT INTO serial_numbers(article_id, raw_value, normalized_value, status) VALUES ($1,$2,$3,'IN_STOCK') RETURNING id",
-            [article.id, raw, normalized],
-          )).rows[0].id;
-        } else if (existing.status === "IN_STOCK") {
-          throw Errors.duplicateSerial(`Le n° de série ${raw} est déjà en stock pour cet article.`);
-        } else {
-          serialId = await moveTo("IN_STOCK");
-        }
+        serialId = await serialIntoStock(db, article.id, { raw, normalized }, warnings);
         break;
       case "RETURN_IN":
         if (!existing) throw Errors.serialState(`N° de série ${raw} inconnu pour cet article : utilisez une entrée.`);
@@ -226,6 +264,10 @@ export async function reverseMovement(actorId: number, movementId: number, reaso
       throw Errors.alreadyReversed();
     }
     const motif = Validators.requiredReason(reason);
+    const article = (await db.query("SELECT track_serials FROM articles WHERE id = $1", [original.article_id])).rows[0];
+    if (article.track_serials !== (original.serial_number_id != null)) {
+      throw Errors.invalidState("Le suivi par n° de série de cet article a changé depuis ce mouvement : contrepassation impossible.");
+    }
     if (original.serial_number_id) {
       const serial = (await db.query("SELECT * FROM serial_numbers WHERE id = $1 FOR UPDATE", [original.serial_number_id])).rows[0];
       if (!serial) throw Errors.notFound("Numéro de série");
@@ -285,7 +327,7 @@ export async function history(filter: HistoryFilter) {
 /** Compare le solde matérialisé au total du registre et aux n° de série en stock. Ne corrige rien. */
 export async function reconcile() {
   const rows = await query(`
-    SELECT a.reference, a.current_quantity,
+    SELECT a.reference, a.current_quantity, a.track_serials,
            COALESCE((SELECT sum(quantity_delta) FROM stock_movements m WHERE m.article_id = a.id), 0)::int AS ledger_total,
            (SELECT count(*)::int FROM serial_numbers s WHERE s.article_id = a.id AND s.status = 'IN_STOCK') AS serials_in_stock
       FROM articles a ORDER BY a.reference`);
@@ -294,7 +336,7 @@ export async function reconcile() {
     if (r.current_quantity !== r.ledger_total) {
       issues.push({ reference: r.reference, message: `Solde ${r.current_quantity} ≠ total des mouvements ${r.ledger_total}` });
     }
-    if (r.current_quantity !== r.serials_in_stock) {
+    if (r.track_serials && r.current_quantity !== r.serials_in_stock) {
       issues.push({ reference: r.reference, message: `Solde ${r.current_quantity} ≠ ${r.serials_in_stock} n° de série en stock` });
     }
   }

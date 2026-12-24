@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ApiError } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
-import type { Session, StockStatus } from "@/lib/types";
+import type { Purchase, Session, StockStatus } from "@/lib/types";
 
 /** Éléments communs du site web : titres, boutons, étiquettes d'état, tableaux, fenêtres. */
 
@@ -89,6 +89,14 @@ export const SESSION_WORDS: Record<Session["status"], { label: string; tone: Ton
   CANCELLED: { label: "Annulé", tone: "grey" },
 };
 export const SessionTag = ({ status }: { status: Session["status"] }) => <Tag tone={SESSION_WORDS[status].tone}>{SESSION_WORDS[status].label}</Tag>;
+
+export const PURCHASE_WORDS: Record<Purchase["status"], { label: string; tone: Tone }> = {
+  COUNTING: { label: "À compter", tone: "wait" },
+  SUBMITTED: { label: "À vérifier", tone: "low" },
+  POSTED: { label: "Confirmée", tone: "ok" },
+  CANCELLED: { label: "Annulée", tone: "grey" },
+};
+export const PurchaseTag = ({ status }: { status: Purchase["status"] }) => <Tag tone={PURCHASE_WORDS[status].tone}>{PURCHASE_WORDS[status].label}</Tag>;
 
 export function SearchBox(props: { label: string; value: string; onChange: (v: string) => void }) {
   return (

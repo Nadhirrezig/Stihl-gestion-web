@@ -6,6 +6,7 @@ import * as articles from "../services/articles.js";
 import * as categories from "../services/categories.js";
 import * as inventory from "../services/inventory.js";
 import * as ledger from "../services/ledger.js";
+import * as purchases from "../services/purchases.js";
 import * as sync from "../services/sync.js";
 import * as syncKey from "../services/syncKey.js";
 import { registerTabletChannel } from "./tablet.js";
@@ -162,6 +163,8 @@ export async function registerRoutes(app: FastifyInstance) {
           categoryId: id.nullable().optional(),
           minimumQuantity: z.number().int().default(0),
           barcode: z.string().nullable().optional(),
+          trackSerials: z.boolean().optional(),
+          quantity: z.number().int().optional(),
           serialNumbers: z.array(z.string()).default([]),
           clientUuid: z.string().uuid().optional(),
         })
@@ -178,6 +181,7 @@ export async function registerRoutes(app: FastifyInstance) {
           productRef: z.string().nullable().optional(),
           categoryId: id.nullable().optional(),
           minimumQuantity: z.number().int(),
+          trackSerials: z.boolean().optional(),
         })
         .parse(req.body);
       await articles.updateArticle(req.userId, params(req).id, body);
@@ -220,7 +224,8 @@ export async function registerRoutes(app: FastifyInstance) {
         .object({
           articleId: id,
           type: z.enum(MOVEMENT_TYPES as [MovementType, ...MovementType[]]),
-          serialNumbers: z.array(z.string()),
+          quantity: z.number().int().nullable().optional(),
+          serialNumbers: z.array(z.string()).default([]),
           reason: z.string().nullable().optional(),
           referenceDocument: z.string().nullable().optional(),
           idempotencyKey: z.string().min(8),
@@ -236,15 +241,72 @@ export async function registerRoutes(app: FastifyInstance) {
       return { id: await ledger.reverseMovement(req.userId, params(req).id, body.reason, body.idempotencyKey) };
     });
 
+    // ---- Factures achat (entrées en stock comptées sur la tablette)
+    api.get("/api/purchases", async (req) => {
+      const q = z.object({ status: z.enum(["COUNTING", "SUBMITTED", "POSTED", "CANCELLED"]).optional() }).parse(req.query);
+      return purchases.listDocuments(q.status);
+    });
+    api.post("/api/purchases", async (req, reply) => {
+      const body = z.object({ number: z.string() }).parse(req.body);
+      reply.code(201);
+      return { id: await purchases.createDocument(req.userId, body.number) };
+    });
+    api.get("/api/purchases/:id", async (req) => purchases.getDocument(params(req).id));
+    api.post("/api/purchases/:id/scan", async (req) => {
+      const body = z
+        .object({ code: z.string(), serialForArticleId: id.nullable().optional(), eventUuid: z.string().uuid() })
+        .parse(req.body);
+      return purchases.scan(req.userId, params(req).id, { ...body, deviceId: req.user.deviceId });
+    });
+    api.post("/api/purchases/:id/lines", async (req) => {
+      const body = z.object({ articleId: id, code: z.string().nullable().optional(), eventUuid: z.string().uuid() }).parse(req.body);
+      return purchases.addArticle(req.userId, params(req).id, { ...body, deviceId: req.user.deviceId });
+    });
+    const lineParams = (req: FastifyRequest) => z.object({ id, articleId: id }).parse(req.params);
+    api.patch("/api/purchases/:id/lines/:articleId", async (req) => {
+      const p = lineParams(req);
+      const body = z.object({ quantity: z.number().int() }).parse(req.body);
+      await purchases.setQuantity(req.userId, p.id, p.articleId, body.quantity);
+      return { ok: true };
+    });
+    api.delete("/api/purchases/:id/lines/:articleId", async (req) => {
+      const p = lineParams(req);
+      await purchases.removeLine(req.userId, p.id, p.articleId);
+      return { ok: true };
+    });
+    api.delete("/api/purchases/:id/lines/:articleId/serials/:serialId", async (req) => {
+      const p = z.object({ id, articleId: id, serialId: id }).parse(req.params);
+      await purchases.removeSerial(req.userId, p.id, p.articleId, p.serialId);
+      return { ok: true };
+    });
+    api.post("/api/purchases/:id/submit", async (req) => {
+      await purchases.submit(req.userId, params(req).id);
+      return { ok: true };
+    });
+    api.post("/api/purchases/:id/return", async (req) => {
+      const body = z.object({ note: z.string().nullable().optional() }).parse(req.body ?? {});
+      await purchases.sendBack(req.userId, params(req).id, body.note);
+      return { ok: true };
+    });
+    api.post("/api/purchases/:id/confirm", async (req) => {
+      const body = z.object({ submittedAt: z.string().datetime({ offset: true }) }).parse(req.body);
+      return purchases.confirm(req.userId, params(req).id, body.submittedAt);
+    });
+    api.post("/api/purchases/:id/cancel", async (req) => {
+      await purchases.cancel(req.userId, params(req).id);
+      return { ok: true };
+    });
+
     // ---- Tableau de bord
     api.get("/api/dashboard", async () => {
-      const [metrics, activeSession, alertList, recent] = await Promise.all([
+      const [metrics, activeSession, alertList, recent, purchasesToCheck] = await Promise.all([
         articles.metrics(),
         inventory.activeSession(),
         articles.alerts(),
         ledger.history({ limit: 8 }),
+        purchases.listDocuments("SUBMITTED"),
       ]);
-      return { metrics, activeSession, alerts: alertList, recent };
+      return { metrics, activeSession, alerts: alertList, recent, purchasesToCheck };
     });
     api.get("/api/integrity", async () => ({ issues: await ledger.reconcile() }));
 
@@ -266,6 +328,11 @@ export async function registerRoutes(app: FastifyInstance) {
         .object({ code: z.string(), currentArticleId: id.nullable().optional(), eventUuid: z.string().uuid() })
         .parse(req.body);
       return inventory.scan(req.userId, params(req).id, { ...body, deviceId: req.user.deviceId });
+    });
+    // Nombre saisi à la main (article compté par quantité).
+    api.post("/api/inventory/sessions/:id/count", async (req) => {
+      const body = z.object({ articleId: id, quantity: z.number().int(), eventUuid: z.string().uuid() }).parse(req.body);
+      return inventory.setCount(req.userId, params(req).id, { ...body, deviceId: req.user.deviceId });
     });
     api.post("/api/inventory/sessions/:id/undo", async (req) => inventory.undoLastScan(req.userId, params(req).id));
     api.post("/api/inventory/sessions/:id/finish", async (req) => {

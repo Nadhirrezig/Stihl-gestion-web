@@ -1,6 +1,6 @@
 "use client";
 
-import { Barcode, ClipboardCheck, History, Home, LogOut, Menu, Package, Settings, Users, X } from "lucide-react";
+import { Barcode, ClipboardCheck, FileText, History, Home, LogOut, Menu, Package, Settings, Users, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
@@ -15,6 +15,7 @@ import { INVENTORY_PERMISSIONS } from "@/lib/types";
 const MENU = [
   { href: "/", label: "Accueil", Icon: Home },
   { href: "/articles", label: "Articles", Icon: Package },
+  { href: "/purchases", label: "Factures achat", Icon: FileText },
   { href: "/inventory", label: "Inventaires", Icon: ClipboardCheck },
   { href: "/history", label: "Historique", Icon: History },
   { href: "/labels", label: "Codes-barres", Icon: Barcode },
@@ -49,6 +50,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const allowed = (path: string) => {
     if (path.startsWith("/inventory")) return INVENTORY_PERMISSIONS.some(can);
+    if (path.startsWith("/purchases")) return can("PURCHASE_CREATE") || can("PURCHASE_CONFIRM");
     if (path.startsWith("/users") || path === "/settings/sync-key") return can("MANAGE_USERS");
     return true;
   };

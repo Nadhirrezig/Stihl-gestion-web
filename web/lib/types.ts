@@ -1,6 +1,7 @@
 /** Types des réponses de l'API (voir api/src/services/mappers.ts). */
 export type Permission =
   | "MANAGE_ARTICLES" | "ARCHIVE_ARTICLES" | "MANAGE_CATEGORIES" | "STOCK_MOVEMENT" | "REVERSE_MOVEMENT"
+  | "DIRECT_STOCK_IN" | "PURCHASE_CREATE" | "PURCHASE_CONFIRM"
   | "INVENTORY_START" | "INVENTORY_COUNT" | "INVENTORY_POST" | "INVENTORY_CANCEL" | "MANAGE_USERS";
 
 export const INVENTORY_PERMISSIONS: Permission[] = ["INVENTORY_START", "INVENTORY_COUNT", "INVENTORY_POST", "INVENTORY_CANCEL"];
@@ -35,6 +36,8 @@ export type Article = {
   stockStatus: StockStatus;
   imagePath: string | null;
   isActive: boolean;
+  /** Suivi par n° de série (machines) ; sinon l'article se compte par quantité. */
+  trackSerials: boolean;
   barcode: string | null;
   barcodeId: number | null;
   createdAt: string;
@@ -83,6 +86,38 @@ export type Session = {
   includeUncountedAsZero: boolean;
   /** Totaux, seulement avec ?counts=true. */
   counts?: { articles: number; counted: number; differences: number };
+};
+
+/** Facture achat : créée avec son numéro, comptée sur la tablette, confirmée sur le site. */
+export type Purchase = {
+  id: number;
+  number: string;
+  status: "COUNTING" | "SUBMITTED" | "POSTED" | "CANCELLED";
+  lineCount: number;
+  totalQuantity: number;
+  createdAt: string;
+  createdByName: string;
+  submittedAt: string | null;
+  submittedByName: string | null;
+  returnedAt: string | null;
+  returnedByName: string | null;
+  returnNote: string | null;
+  postedAt: string | null;
+  postedByName: string | null;
+  cancelledAt: string | null;
+  cancelledByName: string | null;
+};
+
+export type PurchaseLine = {
+  id: number;
+  articleId: number;
+  reference: string;
+  productRef: string | null;
+  designation: string;
+  trackSerials: boolean;
+  quantity: number;
+  serials: { id: number; value: string }[];
+  updatedByName: string;
 };
 
 export type CountLine = {

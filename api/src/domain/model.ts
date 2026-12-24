@@ -24,6 +24,9 @@ export const SessionStatusLabels: Record<SessionStatus, string> = {
 };
 export const ACTIVE_SESSION_STATUSES: SessionStatus[] = ["IN_PROGRESS", "REVIEW"];
 
+/** Document « Facture achat » : compté sur la tablette, vérifié par l'administrateur, puis en stock. */
+export type PurchaseStatus = "COUNTING" | "SUBMITTED" | "POSTED" | "CANCELLED";
+
 export type SerialStatus = "IN_STOCK" | "OUT_OF_STOCK" | "RETIRED";
 export type StockStatus = "NORMAL" | "LOW" | "OUT";
 
@@ -35,7 +38,8 @@ export type ScanResult =
   | "UNKNOWN_CODE"
   | "AMBIGUOUS_SERIAL"
   | "ARCHIVED_ARTICLE"
-  | "UNDO";
+  | "UNDO"
+  | "MANUAL";
 
 /** Rupture : 0. Faible : 0 < stock ≤ minimum. Normal : stock > minimum (stock officiel uniquement). */
 export function stockStatus(current: number, minimum: number): StockStatus {

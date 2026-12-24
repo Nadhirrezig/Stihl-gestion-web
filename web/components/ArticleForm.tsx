@@ -14,7 +14,7 @@ const normalize = (raw: string) => raw.replace(/[\u0000-\u001f\u007f-\u009f\s]/g
 
 /**
  * Création ou modification d'un article.
- * Création : le stock de départ est le nombre de numéros de série saisis.
+ * Création : le stock de départ est un nombre, ou la liste des numéros de série si l'article est suivi ainsi.
  * Modification : nom, Ref°, catégorie, alerte, code-barres, archivage. La quantité ne change jamais ici.
  */
 export function ArticleForm({ articleId }: { articleId?: number }) {
@@ -28,6 +28,8 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
   const [categoryId, setCategoryId] = useState("");
   const [minimum, setMinimum] = useState("0");
   const [barcode, setBarcode] = useState("");
+  const [trackSerials, setTrackSerials] = useState(false);
+  const [quantity, setQuantity] = useState("0");
   const [serial, setSerial] = useState("");
   const [serials, setSerials] = useState<string[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
@@ -46,11 +48,15 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
     setProductRef(a.productRef ?? "");
     setCategoryId(a.categoryId ? String(a.categoryId) : "");
     setMinimum(String(a.minimumQuantity));
+    setTrackSerials(a.trackSerials);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedId]);
 
   const back = editing ? `/articles?article=${articleId}` : "/articles";
   const canEdit = can("MANAGE_ARTICLES");
+  // Un stock de départ est une entrée sans facture achat : même droit.
+  const canStart = can("DIRECT_STOCK_IN");
+  const trackLocked = !!a && a.currentQuantity > 0;
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -77,14 +83,14 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
   const save = () =>
     run(async () => {
       const min = Number(minimum || "0");
-      const body = { designation: name, productRef: productRef.trim() || null, categoryId: categoryId ? Number(categoryId) : null, minimumQuantity: min };
+      const body = { designation: name, productRef: productRef.trim() || null, categoryId: categoryId ? Number(categoryId) : null, minimumQuantity: min, trackSerials };
       if (editing) {
         await api(`/articles/${articleId}`, { method: "PATCH", body });
         notify("Article enregistré.");
         router.push(back);
       } else {
         const created = await api<{ id: number; reference: string }>("/articles", {
-          body: { ...body, barcode: barcode.trim() || null, serialNumbers: serials, clientUuid },
+          body: { ...body, barcode: barcode.trim() || null, ...(canStart && (trackSerials ? { serialNumbers: serials } : { quantity: Number(quantity || "0") })), clientUuid },
         });
         notify(`Article ${created.reference} créé.`);
         router.push(`/articles?article=${created.id}`);
@@ -161,6 +167,17 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
               <Field label="Alerte à partir de" help="Quand il reste ce nombre ou moins, l'article passe dans « Bientôt fini ».">
                 <input value={minimum} onChange={(e) => setMinimum(e.target.value.replace(/\D/g, "").slice(0, 7))} inputMode="numeric" style={{ maxWidth: 160 }} />
               </Field>
+              <div className="stack" style={{ gap: 6 }}>
+                <label className="check">
+                  <input type="checkbox" checked={trackSerials} disabled={trackLocked} onChange={(e) => setTrackSerials(e.target.checked)} />
+                  N° de série
+                </label>
+                <span className="small">
+                  {trackLocked
+                    ? "On peut changer ce choix seulement quand le stock est à 0."
+                    : "Cochez pour les machines : la tablette demande le numéro de chaque pièce. Sinon, on compte la quantité."}
+                </span>
+              </div>
               {editing && (
                 <div className="row">
                   <Button onClick={save} disabled={busy || !name.trim()}>Enregistrer</Button>
@@ -177,7 +194,15 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
                   <input value={barcode} onChange={(e) => setBarcode(e.target.value)} maxLength={64} autoComplete="off" spellCheck={false} />
                 </Field>
               </section>
-              <section className="card card-pad">
+              {canStart && !trackSerials && (
+                <section className="card card-pad">
+                  <h2>Pièces déjà en stock</h2>
+                  <Field label="Combien ?" help="Laissez 0 si vous n'en avez pas encore.">
+                    <input value={quantity} onChange={(e) => setQuantity(e.target.value.replace(/\D/g, "").slice(0, 7))} inputMode="numeric" style={{ maxWidth: 160 }} />
+                  </Field>
+                </section>
+              )}
+              {canStart && trackSerials && <section className="card card-pad">
                 <h2>Pièces déjà en stock</h2>
                 <p>Chaque pièce a son numéro de série. Tapez un numéro, puis Ajouter. Vous pouvez aussi le faire plus tard avec la tablette.</p>
                 <div className="with-btn">
@@ -207,7 +232,7 @@ export function ArticleForm({ articleId }: { articleId?: number }) {
                   </div>
                 )}
                 <p><b>Stock de départ : {plural(serials.length, "pièce", "pièces")}</b></p>
-              </section>
+              </section>}
               <div className="row">
                 <Button size="big" onClick={save} disabled={busy || !name.trim()}>Créer l&apos;article</Button>
               </div>

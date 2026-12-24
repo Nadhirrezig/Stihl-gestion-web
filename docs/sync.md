@@ -54,8 +54,8 @@ Décision de nadhir : **un seul compte** sert hors ligne, le même pour toutes l
 
 - Utilisable **uniquement sans connexion**. En ligne, chacun se connecte avec son propre compte ;
   `POST /api/auth/login` refuse ce compte (`OFFLINE_ONLY`).
-- Droits fixes (rôle verrouillé « Hors ligne ») : compter dans un inventaire déjà ouvert, entrées / sorties / retours,
-  créer des articles. Tout le reste demande une connexion et un compte normal.
+- Droits fixes (rôle verrouillé « Hors ligne ») : compter dans un inventaire déjà ouvert, sorties / retours,
+  créer des articles (sans stock de départ). Tout le reste demande une connexion et un compte normal.
 - `pull` renvoie `offlineAccount` : `{ id, displayName, enabled, pinHash, pinSalt, permissions }`. `enabled` est faux
   (et l'empreinte nulle) si le compte est désactivé ou sans PIN : la tablette n'autorise alors pas le mode hors ligne.
 - Au retour du réseau, la tablette obtient un jeton limité à la synchronisation :
@@ -77,7 +77,7 @@ pour ce qu'elle crée. Elle n'invente **jamais** de référence `ART-…` : c'es
   "operations": [
     { "opId": "<uuid>", "type": "article.create", "tempId": "tmp:42",
       "data": { "designation": "Filtre", "productRef": null, "categoryId": 3, "minimumQuantity": 1, "barcode": null,
-                "serialNumbers": ["SN1", "SN2"], "clientCreatedAt": "2026-12-20T10:00:00Z" } },
+                "trackSerials": true, "serialNumbers": ["SN1", "SN2"], "clientCreatedAt": "2026-12-20T10:00:00Z" } },
     { "opId": "<uuid>", "type": "movement.record",
       "data": { "articleId": "tmp:42", "movementType": "STOCK_OUT", "serialNumbers": ["SN1"],
                 "reason": "Atelier", "referenceDocument": null, "idempotencyKey": "<uuid>",
@@ -107,6 +107,30 @@ Réponse : un résultat par opération, dans l'ordre.
   `tmp:` refusé est refusée avec `DEPENDENCY_FAILED`.
 - Après l'envoi : remplacer les `tmp:` par les identifiants de `idMap`, puis faire un `pull`.
 - Une erreur HTTP 5xx ou réseau : renvoyer **le même lot** plus tard (même `opId`, mêmes clés) ; c'est sans risque.
+
+Stock par quantité ou par n° de série (`track_serials` dans `pull`, `trackSerials` ailleurs) :
+
+- article par quantité (cas normal) : `article.create` et `movement.record` portent `quantity`, sans `serialNumbers` ;
+- article suivi par n° de série : `serialNumbers`, un par pièce, sans `quantity` ;
+- `inventory.scan` compte +1 sur le code d'un article par quantité. Un nombre saisi à la main hors ligne part en **écart** :
+  `{ "type": "inventory.count", "data": { "sessionId": 7, "articleId": 12, "delta": 5, "eventUuid": "<uuid>" } }`.
+- `STOCK_IN` et le stock de départ demandent le droit `DIRECT_STOCK_IN`, que le compte hors ligne n'a pas (`PERMISSION_DENIED`).
+
+## Factures achat (en ligne seulement)
+
+Elles ne sont pas dans `pull` : la tablette lit et écrit directement `/api/purchases`.
+
+| Appel | Usage |
+|---|---|
+| `GET /api/purchases?status=COUNTING` | Factures à compter |
+| `GET /api/purchases/:id` | La facture et ses lignes, la dernière scannée en premier |
+| `POST /api/purchases/:id/scan` `{code, serialForArticleId?, eventUuid}` | Un scan. `result` : `ADDED`, `SERIAL_NEEDED` (scanner le n° de la pièce, avec `serialForArticleId`), `UNKNOWN_CODE`, `DUPLICATE_SERIAL`, `ARCHIVED_ARTICLE` |
+| `POST /api/purchases/:id/lines` `{articleId, code?, eventUuid}` | Article choisi à la main ; `code` devient son code-barres s'il n'en a pas |
+| `PATCH` ou `DELETE /api/purchases/:id/lines/:articleId` | Corriger la quantité `{quantity}`, ou retirer la ligne |
+| `DELETE /api/purchases/:id/lines/:articleId/serials/:serialId` | Retirer un n° de série |
+| `POST /api/purchases/:id/submit` | Envoyer à l'administrateur |
+
+Un scan sans réponse (coupure) se renvoie avec le **même** `eventUuid` : il n'est compté qu'une fois.
 
 ## Limites voulues (à valider)
 

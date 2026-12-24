@@ -6,7 +6,7 @@ import { Suspense, useMemo, useState } from "react";
 import { ExportButtons, type SheetColumn } from "@/components/Export";
 import { Button, Dialog, Field, Message, PageHead, SearchBox, Tabs, Tag, useMore, Waiting } from "@/components/ui";
 import { api, ApiError, newKey } from "@/lib/api";
-import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, refs, searchable, type Operation } from "@/lib/format";
+import { formatDateTime, formatNumber, formatSigned, groupMovements, MOVEMENT_WORDS, plural, refs, searchable, type Operation } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { Article, LoginEntry, Movement, MovementType, User } from "@/lib/types";
 
@@ -32,7 +32,7 @@ const COLUMNS: SheetColumn<Operation>[] = [
   { label: "Numéros de série", value: serialsOf, width: 44, excelOnly: true },
 ];
 
-/** Tout ce qui est entré et sorti du stock ; une erreur se corrige en annulant la pièce concernée. */
+/** Tout ce qui est entré et sorti du stock ; une erreur se corrige en annulant la ligne concernée. */
 function HistoryContent() {
   const router = useRouter();
   const articleId = useSearchParams().get("articleId");
@@ -172,6 +172,7 @@ function OperationDialog({ operation: o, onClose, onChanged }: { operation: Oper
       await onChanged();
     } catch (e) {
       if (e instanceof ApiError && e.code === "SERIAL_STATE") notify("Cette pièce a encore bougé après : on ne peut plus annuler cette ligne.", true);
+      else if (e instanceof ApiError && e.code === "INSUFFICIENT_STOCK") notify("Une partie de ces pièces est déjà sortie : on ne peut plus annuler cette ligne.", true);
       else notifyError(e);
     } finally {
       setBusy(false);
@@ -205,10 +206,10 @@ function OperationDialog({ operation: o, onClose, onChanged }: { operation: Oper
         {o.referenceDocument && <div><dt>Document</dt><dd>{o.referenceDocument}</dd></div>}
       </dl>
       <div>
-        <h3 style={{ marginBottom: 8 }}>{o.movements.length > 1 ? "Les pièces" : "La pièce"}</h3>
+        {o.movements.some((m) => m.serialNumber) && <h3 style={{ marginBottom: 8 }}>{o.movements.length > 1 ? "Les pièces" : "La pièce"}</h3>}
         {o.movements.map((m) => (
           <div key={m.id} className="mini" style={{ minHeight: 60 }}>
-            <span>{m.serialNumber ?? "Sans numéro"}</span>
+            <span>{m.serialNumber ?? plural(m.quantity, "pièce", "pièces")}</span>
             {m.reversedByMovementId ? (
               <Tag tone="grey">Annulé</Tag>
             ) : undoable ? (

@@ -55,6 +55,12 @@ export const Validators = {
     return value;
   },
 
+  positiveQuantity(value: number | null | undefined, label = "La quantité"): number {
+    const quantity = Validators.nonNegativeQuantity(value ?? 0, label);
+    if (quantity === 0) throw Errors.validation(`${label} doit être au moins 1.`);
+    return quantity;
+  },
+
   barcode: (raw: string) => code(raw, "Le code-barres"),
   serial: (raw: string) => code(raw, "Le numéro de série"),
   /** « Ref° » du produit : facultative, sans espaces, écrite comme l'utilisateur l'a saisie. */
@@ -76,6 +82,14 @@ export const Validators = {
     for (const v of values) (seen.has(v.normalized) ? duplicates : seen).add(v.normalized);
     if (duplicates.size) throw Errors.duplicateSerial(`Numéro de série saisi plusieurs fois : ${[...duplicates].join(", ")}.`);
     return values;
+  },
+
+  /** « N° Facture achat », écrit comme sur la facture ; unique sans tenir compte des espaces ni des majuscules. */
+  purchaseNumber(raw: string): CodePair {
+    const value = Normalizer.displayText(Normalizer.cleanRaw(raw ?? ""));
+    if (!value) throw Errors.validation("Le N° Facture achat est obligatoire.");
+    if (value.length > Limits.MAX_CODE) throw Errors.validation(`Le N° Facture achat est trop long (${Limits.MAX_CODE} max).`);
+    return { raw: value, normalized: Normalizer.code(value) };
   },
 
   optionalText(raw: string | null | undefined): string | null {

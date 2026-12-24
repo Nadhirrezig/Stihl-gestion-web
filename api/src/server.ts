@@ -43,6 +43,8 @@ const INTEGRITY_MESSAGES: Record<string, string> = {
   MOUVEMENT_IMMUABLE: "Un mouvement enregistré ne se modifie pas : contrepassez-le.",
   SCAN_IMMUABLE: "Un scan d'inventaire enregistré ne se modifie pas.",
   SESSION_VERROUILLEE: "Cet inventaire est clôturé : il n'est plus modifiable.",
+  FACTURE_VERROUILLEE: "Cette facture achat n'est plus modifiable.",
+  FACTURE_CONSERVEE: "Une facture achat ne se supprime pas : annulez-la.",
   DESACTIVER_AU_LIEU_DE_SUPPRIMER: "Cet élément ne se supprime pas : désactivez-le.",
 };
 

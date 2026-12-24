@@ -5,13 +5,15 @@ import { sessionReference, type ScanResult, type SessionStatus } from "../domain
 import { Normalizer } from "../domain/normalizer.js";
 import { Validators } from "../domain/validators.js";
 import { requireActor } from "./actors.js";
+import { findByCode } from "./articles.js";
 import { postMovement } from "./ledger.js";
 import { sessionSelect, toSession, iso } from "./mappers.js";
 
 /**
  * Sessions d'inventaire physique (reprise de InventoryRepository.kt).
  * - un seul inventaire ouvert à la fois ; il bloque les entrées et sorties ;
- * - le compteur de chaque article est indépendant ; on compte en scannant les n° de série,
+ * - le compteur de chaque article est indépendant ; article compté par quantité : chaque scan de son code
+ *   ajoute 1, et le nombre peut être saisi à la main ; article suivi par n° de série : on scanne les n°,
  *   un n° déjà compté n'est jamais recompté ;
  * - chaque scan est journalisé immédiatement (journal immuable) ;
  * - le stock officiel n'est modifié qu'à la validation, en une seule transaction idempotente.
@@ -147,6 +149,7 @@ async function outcomeOf(db: Pick<Db, "query">, event: any): Promise<ScanOutcome
     UNKNOWN_CODE: `Code inconnu : ${code}. Rien n'a été compté.`,
     AMBIGUOUS_SERIAL: "Ce n° de série existe sur plusieurs articles : scannez d'abord le code-barres de l'article.",
     ARCHIVED_ARTICLE: `${name} est archivé : non compté. Réactivez la fiche si l'article est présent.`,
+    MANUAL: `${name} : ${counted} compté(s)`,
     UNDO: `Scan annulé · ${name} : ${counted} compté(s)`,
   };
   return {
@@ -157,8 +160,8 @@ async function outcomeOf(db: Pick<Db, "query">, event: any): Promise<ScanOutcome
     articleDesignation: article?.designation ?? null,
     countedQuantity: counted,
     message: messages[result],
-    isAccepted: result === "ACCEPTED",
-    selectsArticle: result === "ACCEPTED" || result === "ARTICLE_SELECTED" || result === "DUPLICATE_SERIAL",
+    isAccepted: result === "ACCEPTED" || result === "MANUAL",
+    selectsArticle: result === "ACCEPTED" || result === "MANUAL" || result === "ARTICLE_SELECTED" || result === "DUPLICATE_SERIAL",
   };
 }
 
@@ -181,7 +184,8 @@ export type ScanInput = { code: string; currentArticleId?: number | null; eventU
 /**
  * Scan d'inventaire, dans l'ordre « code-barres une fois, puis n° de série » :
  * 1. n° de série de l'article en cours → +1, ou non compté s'il l'est déjà ;
- * 2. code-barres ou référence → l'article devient l'article en cours (rien n'est compté) ;
+ * 2. code-barres ou référence → l'article devient l'article en cours : +1 s'il se compte par quantité,
+ *    rien n'est compté s'il est suivi par n° de série ;
  * 3. n° de série d'un autre article → refusé tant qu'un article est en cours ;
  *    sans article en cours, un n° de série unique est compté et sélectionne son article.
  * [eventUuid] rend le rejeu d'un même scan sans effet.
@@ -205,6 +209,15 @@ export async function scanIn(db: Db, actorId: number, sessionId: number, input: 
     serial_number_id: opts.serialId ?? null,
   });
 
+  const addOne = async (article: any) => {
+    const count = await getOrCreateCount(db, sessionId, article);
+    await db.query(
+      `UPDATE inventory_counts SET counted_quantity = counted_quantity + 1,
+              count_started_at = COALESCE(count_started_at, now()), count_last_scan_at = now() WHERE id = $1`,
+      [count.id],
+    );
+  };
+
   const countSerial = async (article: any, serial: any) => {
     if (!article.is_active) return event("ARCHIVED_ARTICLE", article, { serialId: serial.id });
     const already = (await db.query(
@@ -213,12 +226,7 @@ export async function scanIn(db: Db, actorId: number, sessionId: number, input: 
       [sessionId, serial.id],
     )).rows[0].n;
     if (already > 0) return event("DUPLICATE_SERIAL", article, { serialId: serial.id });
-    const count = await getOrCreateCount(db, sessionId, article);
-    await db.query(
-      `UPDATE inventory_counts SET counted_quantity = counted_quantity + 1,
-              count_started_at = COALESCE(count_started_at, now()), count_last_scan_at = now() WHERE id = $1`,
-      [count.id],
-    );
+    await addOne(article);
     return event("ACCEPTED", article, { delta: 1, serialId: serial.id });
   };
 
@@ -227,20 +235,21 @@ export async function scanIn(db: Db, actorId: number, sessionId: number, input: 
     : null;
   const serialMatches = (await db.query("SELECT * FROM serial_numbers WHERE normalized_value = $1", [normalized])).rows;
   const currentSerial = current ? serialMatches.find((s) => s.article_id === current.id) : undefined;
-  const barcode = (await db.query("SELECT * FROM barcodes WHERE normalized_value = $1", [normalized])).rows[0];
-  const codeArticle = barcode
-    ? (await db.query("SELECT * FROM articles WHERE id = $1", [barcode.article_id])).rows[0]
-    : (await db.query("SELECT * FROM articles WHERE upper(reference) = $1", [normalized])).rows[0];
+  const codeArticle = await findByCode(db, normalized);
+  const barcodeId = codeArticle && codeArticle.barcode && Normalizer.code(codeArticle.barcode) === normalized ? codeArticle.barcode_id : null;
 
   let e;
   if (current && currentSerial) {
     e = await countSerial(current, currentSerial);
   } else if (codeArticle) {
-    if (codeArticle.is_active) {
+    if (codeArticle.is_active && !codeArticle.track_serials) {
+      await addOne(codeArticle);
+      e = event("ACCEPTED", codeArticle, { delta: 1, mode: "ARTICLE", barcodeId });
+    } else if (codeArticle.is_active) {
       await getOrCreateCount(db, sessionId, codeArticle);
-      e = event("ARTICLE_SELECTED", codeArticle, { mode: "ARTICLE", barcodeId: barcode?.id });
+      e = event("ARTICLE_SELECTED", codeArticle, { mode: "ARTICLE", barcodeId });
     } else {
-      e = event("ARCHIVED_ARTICLE", codeArticle, { mode: "ARTICLE", barcodeId: barcode?.id });
+      e = event("ARCHIVED_ARTICLE", codeArticle, { mode: "ARTICLE", barcodeId });
     }
   } else if (serialMatches.length === 0) {
     e = event("UNKNOWN_CODE", current);
@@ -278,6 +287,43 @@ export async function scan(actorId: number, sessionId: number, input: ScanInput)
   }
 }
 
+export type CountInput = {
+  articleId: number;
+  /** Nombre total compté (saisi en ligne). */
+  quantity?: number;
+  /** Écart ajouté au compteur (saisi hors ligne : ne remplace pas ce que d'autres ont compté entre-temps). */
+  delta?: number;
+  eventUuid: string;
+  deviceId?: string | null;
+};
+
+/** Nombre saisi à la main pour un article compté par quantité (0 = plus rien en rayon). Journalisé comme un scan. */
+export async function setCountIn(db: Db, actorId: number, sessionId: number, input: CountInput): Promise<ScanOutcome> {
+  const replay = (await db.query("SELECT * FROM inventory_scan_events WHERE event_uuid = $1", [input.eventUuid])).rows[0];
+  if (replay) return outcomeOf(db, replay);
+  const actor = await requireActor(db, actorId, "INVENTORY_COUNT");
+  await requireSession(db, sessionId, "IN_PROGRESS");
+  const article = (await db.query("SELECT * FROM articles WHERE id = $1", [input.articleId])).rows[0];
+  if (!article) throw Errors.notFound("Article");
+  if (!article.is_active) throw Errors.invalidState(`${article.designation} est archivé : non compté.`);
+  if (article.track_serials) throw Errors.validation("Cet article est suivi par n° de série : scannez le n° de chaque pièce.");
+  const count = await getOrCreateCount(db, sessionId, article);
+  const quantity = Validators.nonNegativeQuantity(input.quantity ?? count.counted_quantity + (input.delta ?? 0), "Le nombre compté");
+  await db.query(
+    `UPDATE inventory_counts SET counted_quantity = $2, count_started_at = COALESCE(count_started_at, now()), count_last_scan_at = now()
+      WHERE id = $1`,
+    [count.id, quantity],
+  );
+  const inserted = (await db.query(
+    `INSERT INTO inventory_scan_events(event_uuid, session_id, article_id, raw_scanned_value, scan_mode, result, quantity_delta, actor_user_id, device_id)
+     VALUES ($1,$2,$3,$4,'ARTICLE','MANUAL',$5,$6,$7) RETURNING *`,
+    [input.eventUuid, sessionId, article.id, String(quantity), quantity - count.counted_quantity, actor.id, input.deviceId ?? null],
+  )).rows[0];
+  return outcomeOf(db, inserted);
+}
+
+export const setCount = (actorId: number, sessionId: number, input: CountInput) => tx((db) => setCountIn(db, actorId, sessionId, input));
+
 /** Annule le dernier scan accepté par un événement correctif (jamais de suppression). */
 export async function undoLastScan(actorId: number, sessionId: number) {
   return tx(async (db) => {
@@ -285,7 +331,7 @@ export async function undoLastScan(actorId: number, sessionId: number) {
     await requireSession(db, sessionId, "IN_PROGRESS");
     const last = (await db.query(
       `SELECT e.* FROM inventory_scan_events e
-        WHERE e.session_id = $1 AND e.result = 'ACCEPTED'
+        WHERE e.session_id = $1 AND e.result IN ('ACCEPTED', 'MANUAL')
           AND NOT EXISTS (SELECT 1 FROM inventory_scan_events u WHERE u.cancels_event_id = e.id)
         ORDER BY e.id DESC LIMIT 1`,
       [sessionId],
@@ -294,14 +340,14 @@ export async function undoLastScan(actorId: number, sessionId: number) {
     const undo = (await db.query(
       `INSERT INTO inventory_scan_events(event_uuid, session_id, article_id, barcode_id, serial_number_id, raw_scanned_value,
           scan_mode, result, quantity_delta, reason, cancels_event_id, actor_user_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'UNDO',-1,'Annulation du dernier scan',$8,$9) RETURNING *`,
-      [randomUUID(), sessionId, last.article_id, last.barcode_id, last.serial_number_id, last.raw_scanned_value, last.scan_mode, last.id, actor.id],
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'UNDO',$10,'Annulation du dernier scan',$8,$9) RETURNING *`,
+      [randomUUID(), sessionId, last.article_id, last.barcode_id, last.serial_number_id, last.raw_scanned_value, last.scan_mode, last.id, actor.id, -last.quantity_delta],
     )).rows[0];
     const count = (await db.query("SELECT * FROM inventory_counts WHERE session_id = $1 AND article_id = $2 FOR UPDATE", [sessionId, last.article_id])).rows[0];
     if (!count) throw Errors.integrity("Compteur introuvable.");
-    const remaining = count.counted_quantity - 1;
+    const remaining = count.counted_quantity - last.quantity_delta;
     const stillCounted = remaining > 0 || (await db.query(
-      `SELECT 1 FROM inventory_scan_events e WHERE e.session_id = $1 AND e.article_id = $2 AND e.result = 'ACCEPTED'
+      `SELECT 1 FROM inventory_scan_events e WHERE e.session_id = $1 AND e.article_id = $2 AND e.result IN ('ACCEPTED', 'MANUAL')
           AND NOT EXISTS (SELECT 1 FROM inventory_scan_events u WHERE u.cancels_event_id = e.id) LIMIT 1`,
       [sessionId, last.article_id],
     )).rows.length > 0;
@@ -343,8 +389,8 @@ export async function cancelSession(actorId: number, sessionId: number) {
 }
 
 /**
- * Validation atomique et idempotente : un mouvement INVENTORY_GAIN / INVENTORY_LOSS par n° de série
- * retrouvé ou manquant (aucun si l'écart est nul), puis verrouille la session en POSTED.
+ * Validation atomique et idempotente : un mouvement INVENTORY_GAIN / INVENTORY_LOSS par article compté par
+ * quantité, ou par n° de série retrouvé ou manquant (aucun si l'écart est nul), puis verrouille la session en POSTED.
  */
 export async function postSession(actorId: number, sessionId: number, includeUncountedAsZero: boolean) {
   return tx(async (db) => {
@@ -366,6 +412,23 @@ export async function postSession(actorId: number, sessionId: number, includeUnc
       if (!article) throw Errors.notFound("Article");
       if (article.current_quantity !== count.theoretical_quantity) {
         throw Errors.integrity(`Le stock de ${article.reference} a changé depuis l'ouverture de l'inventaire : validation impossible.`);
+      }
+      if (!article.track_serials) {
+        const gap = (isCounted ? count.counted_quantity : 0) - article.current_quantity;
+        if (gap === 0) continue;
+        await postMovement(db, {
+          articleId: article.id,
+          type: gap > 0 ? "INVENTORY_GAIN" : "INVENTORY_LOSS",
+          quantity: Math.abs(gap),
+          delta: gap,
+          actorId: actor.id,
+          reason,
+          referenceDocument: session.reference,
+          inventorySessionId: sessionId,
+          idempotencyKey: `INV-${sessionId}-A${article.id}`,
+        });
+        adjustments++;
+        continue;
       }
       const found = new Set<number>(
         isCounted
