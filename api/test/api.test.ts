@@ -11,11 +11,33 @@ const { pool } = await import("../src/db/pool.js");
 const { migrate } = await import("../src/db/migrate.js");
 const { ensureDefaults } = await import("../src/services/users.js");
 const { buildServer } = await import("../src/server.js");
+const crypto = await import("../src/domain/syncCrypto.js");
 
 let app: Awaited<ReturnType<typeof buildServer>>;
 let admin = "";
 
+/** Clé de synchronisation active (générée dans before) : les routes tablettes passent par le canal chiffré. */
+let syncKeyText = "";
+
+async function tablet(method: string, url: string, body?: unknown, token: string | null = admin, keyText = syncKeyText, id: string = randomUUID()) {
+  const key = crypto.parseSyncKey(keyText);
+  const kid = crypto.keyIdOf(key);
+  const inner = { id, ts: Date.now(), deviceId: "tab-test", method, path: url, token: token || null, body };
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/tablet",
+    payload: { v: 1, kid, ...crypto.seal(key, inner, crypto.requestAad(kid)) },
+  });
+  const outer = JSON.parse(res.body);
+  if (res.statusCode !== 200) return { status: res.statusCode, body: outer, outer: true };
+  const opened = crypto.open<{ status: number; body: any }>(key, outer, crypto.responseAad(id));
+  return { status: opened.status, body: opened.body, outer: false };
+}
+
+const viaTablet = (url: string, body: any) => url.startsWith("/api/sync/") || body?.purpose === "offline-sync";
+
 async function call(method: string, url: string, body?: unknown, token = admin) {
+  if (syncKeyText && viaTablet(url, body)) return tablet(method, url, body, token);
   const res = await app.inject({
     method: method as any,
     url,
@@ -36,6 +58,9 @@ before(async () => {
   admin = login.body.token;
   const changed = await call("POST", "/api/auth/change-pin", { newPin: "1234" });
   assert.equal(changed.status, 200);
+  const generated = await call("POST", "/api/sync-key/regenerate");
+  assert.equal(generated.status, 201);
+  syncKeyText = generated.body.key;
 });
 
 after(async () => {
@@ -108,6 +133,34 @@ test("article, mouvements, idempotence, stock jamais négatif, contrepassation",
   assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
 });
 
+test("Ref° : facultative, modifiable, unique, trouvée par la recherche et envoyée aux tablettes", async () => {
+  const create = (body: object) => call("POST", "/api/articles", { designation: "Crépine", ...body });
+  const a = await create({ productRef: " 0000-007-3600 " });
+  const b = await create({ productRef: "z28-8m0" });
+  const without = [await create({}), await create({ productRef: "  " })];
+  assert.deepEqual([a, b, ...without].map((r) => r.status), [201, 201, 201, 201]);
+  const get = async (id: number) => (await call("GET", `/api/articles/${id}`)).body;
+  assert.equal((await get(a.body.id)).productRef, "0000-007-3600");
+  assert.match((await get(a.body.id)).reference, /^ART-\d{6}$/);
+  for (const r of without) assert.equal((await get(r.body.id)).productRef, null);
+
+  const taken = await create({ productRef: "Z28-8M0" });
+  assert.equal(taken.body.error.code, "VALIDATION");
+  assert.match(taken.body.error.message, /déjà celle de l'article Crépine/);
+  assert.deepEqual((await call("GET", "/api/articles?q=007-3600")).body.map((x: any) => x.id), [a.body.id]);
+
+  // La tablette actuelle modifie un article sans envoyer la Ref° : elle est gardée.
+  const patch = (body: object) => call("PATCH", `/api/articles/${a.body.id}`, { designation: "Crépine HL", minimumQuantity: 2, ...body });
+  assert.equal((await patch({})).status, 200);
+  assert.equal((await get(a.body.id)).productRef, "0000-007-3600");
+  assert.equal((await patch({ productRef: "Z28-8M0" })).body.error.code, "VALIDATION");
+  assert.equal((await patch({ productRef: "0000-007-3601" })).status, 200);
+  const pulled = (await call("GET", "/api/sync/pull?since=0")).body.changes.articles.find((x: any) => x.id === a.body.id);
+  assert.equal(pulled.product_ref, "0000-007-3601");
+  assert.equal((await patch({ productRef: null })).status, 200);
+  assert.equal((await get(a.body.id)).productRef, null);
+});
+
 test("la base refuse elle-même de modifier ou supprimer le registre", async () => {
   await assert.rejects(pool.query("UPDATE stock_movements SET quantity = 5"), /MOUVEMENT_IMMUABLE/);
   await assert.rejects(pool.query("DELETE FROM stock_movements"), /MOUVEMENT_IMMUABLE/);
@@ -145,6 +198,25 @@ test("inventaire : bloque les mouvements, compte par n° de série, validation a
   assert.equal((await call("POST", `/api/inventory/sessions/${sid}/post`, {})).body.alreadyPosted, true);
   assert.equal((await call("GET", `/api/articles/${art.body.id}`)).body.currentQuantity, 1);
   assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
+});
+
+test("site web : totaux des inventaires et limite de la liste des articles, seulement sur demande", async () => {
+  const plain = (await call("GET", "/api/inventory/sessions")).body;
+  assert.equal("counts" in plain[0], false);
+  const [last] = (await call("GET", "/api/inventory/sessions?counts=true")).body;
+  const lines = (await call("GET", `/api/inventory/sessions/${last.id}/lines`)).body;
+  // Seule la chaîne a été comptée (1 sur 3) ; les articles pas comptés gardent leur stock : pas d'écart.
+  assert.deepEqual(last.counts, { articles: lines.length, counted: 1, differences: 1 });
+
+  const start = await call("POST", "/api/inventory/sessions", {});
+  await call("POST", `/api/inventory/sessions/${start.body.id}/cancel`);
+  const cancelled = (await call("GET", "/api/inventory/sessions?counts=true")).body.find((s: any) => s.id === start.body.id);
+  assert.deepEqual(cancelled.counts, { articles: lines.length, counted: 0, differences: 0 });
+
+  const all = (await call("GET", "/api/articles")).body;
+  assert.ok(all.length > 1);
+  assert.deepEqual((await call("GET", "/api/articles?limit=1")).body, all.slice(0, 1));
+  assert.ok((await call("GET", "/api/articles?limit=0")).status >= 400);
 });
 
 test("synchronisation : identifiants temporaires remplacés par le serveur, renvoi sans doublon", async () => {
@@ -226,8 +298,8 @@ test("compte hors ligne partagé : utilisable seulement pour la synchronisation,
   const sync = await call("POST", "/api/auth/login", { userId: offline.id, pin: "9999", purpose: "offline-sync", deviceId: "tab-2" }, "");
   assert.equal(sync.status, 200);
   const t = sync.body.token;
-  assert.equal((await call("GET", "/api/articles", undefined, t)).status, 403);
-  assert.equal((await call("POST", "/api/inventory/sessions", {}, t)).status, 403);
+  assert.equal((await tablet("GET", "/api/articles", undefined, t)).body.error.code, "OFFLINE_ONLY");
+  assert.equal((await tablet("POST", "/api/inventory/sessions", {}, t)).status, 403);
 
   const pushed = await call("POST", "/api/sync/push", {
     deviceId: "tab-2",
@@ -253,4 +325,71 @@ test("compte hors ligne partagé : utilisable seulement pour la synchronisation,
   const after = (await call("GET", "/api/sync/pull?since=0")).body.offlineAccount;
   assert.equal(after.enabled, false);
   assert.equal(after.pinHash, null);
+});
+
+test("sync-key : canal chiffré obligatoire pour les tablettes, mauvaise clé et rejeu refusés", async () => {
+  // Synchronisation en clair : refusée.
+  const plain = await app.inject({ method: "GET", url: "/api/sync/pull?since=0", headers: { authorization: `Bearer ${admin}` } });
+  assert.equal(plain.statusCode, 403);
+  assert.equal(JSON.parse(plain.body).error.code, "TABLET_CHANNEL_REQUIRED");
+
+  // Par le canal : la réponse est chiffrée, et lisible seulement avec la clé.
+  const ok = await tablet("GET", "/api/sync/pull?since=0&limit=1");
+  assert.equal(ok.status, 200);
+  assert.ok(Array.isArray(ok.body.articles) || typeof ok.body.cursor === "number");
+
+  // Mauvaise clé : rien n'est exécuté.
+  const wrong = crypto.formatSyncKey(crypto.generateSyncKey());
+  const bad = await tablet("GET", "/api/articles", undefined, admin, wrong);
+  assert.equal(bad.status, 401);
+  assert.equal(bad.body.error.code, "SYNC_KEY_INVALID");
+
+  // Même message renvoyé deux fois : refusé.
+  const id = randomUUID();
+  assert.equal((await tablet("GET", "/api/meta", undefined, null, syncKeyText, id)).status, 200);
+  const replay = await tablet("GET", "/api/meta", undefined, null, syncKeyText, id);
+  assert.equal(replay.status, 409);
+  assert.equal(replay.body.error.code, "REPLAY");
+
+  // Le canal ne peut pas s'appeler lui-même.
+  assert.equal((await tablet("POST", "/api/tablet", {})).status, 422);
+});
+
+test("sync-key : jeton de tablette inutilisable en clair, connexion par le canal", async () => {
+  const login = await tablet("POST", "/api/auth/login", { userId: 1, pin: "1234" }, null);
+  assert.equal(login.status, 200);
+  const tabletToken = login.body.token;
+  assert.equal((await tablet("GET", "/api/articles", undefined, tabletToken)).status, 200);
+  const plain = await call("GET", "/api/articles", undefined, tabletToken);
+  assert.equal(plain.status, 401);
+  assert.equal(plain.body.error.code, "TABLET_CHANNEL_REQUIRED");
+  // Connexion hors ligne en clair : refusée.
+  const offline = await app.inject({ method: "POST", url: "/api/auth/login", payload: { userId: 1, pin: "1234", purpose: "offline-sync" } });
+  assert.equal(JSON.parse(offline.body).error.code, "TABLET_CHANNEL_REQUIRED");
+});
+
+test("sync-key : réservée à l'administrateur, une nouvelle clé révoque l'ancienne immédiatement", async () => {
+  const roles = await call("GET", "/api/roles");
+  const operator = roles.body.find((r: any) => r.name === "Opérateur");
+  const created = await call("POST", "/api/users", { displayName: "Nour", roleId: operator.id, pin: "2468" });
+  assert.equal(created.status, 201);
+  const login = await call("POST", "/api/auth/login", { userId: created.body.id, pin: "2468" }, "");
+  assert.ok(login.body.token);
+  assert.equal((await call("POST", "/api/sync-key/regenerate", undefined, login.body.token)).status, 403);
+  assert.equal((await call("GET", "/api/sync-key", undefined, login.body.token)).status, 403);
+
+  const before = await call("GET", "/api/sync-key");
+  assert.equal(before.body.configured, true);
+  assert.equal(before.body.keyId, crypto.keyIdOf(crypto.parseSyncKey(syncKeyText)));
+  assert.equal(JSON.stringify(before.body).includes(syncKeyText), false);
+  assert.ok(before.body.devices.some((d: any) => d.deviceId === "tab-test" && d.usesCurrentKey));
+
+  const old = syncKeyText;
+  const next = await call("POST", "/api/sync-key/regenerate");
+  assert.match(next.body.key, /^SK1(-[A-Z2-7]{4}){13}$/);
+  assert.equal((await tablet("GET", "/api/meta", undefined, null, old)).body.error.code, "SYNC_KEY_INVALID");
+  syncKeyText = next.body.key;
+  assert.equal((await tablet("GET", "/api/meta", undefined, null)).status, 200);
+  const after = await call("GET", "/api/sync-key");
+  assert.equal(after.body.keyId, crypto.keyIdOf(crypto.parseSyncKey(syncKeyText)));
 });

@@ -1,48 +1,47 @@
 "use client";
 
-import { Printer, Wand2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Printer } from "lucide-react";
+import { useMemo, useState } from "react";
 import { BarcodeSvg } from "@/components/BarcodeSvg";
-import { Button, ConfirmDialog, Loading, ScanInput, ScreenScaffold, SectionCard, TextField } from "@/components/ui";
+import { PrintJob } from "@/components/Export";
+import { Button, CloseButton, Dialog, Field, PageHead, SearchBox, useMore, Waiting } from "@/components/ui";
 import { api } from "@/lib/api";
+import { plural, refs, searchable } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { Article } from "@/lib/types";
 
-type Lookup = { status: string; matches: { article: Article }[] };
-
 /**
- * Codes-barres (LabelsScreen.kt) : 1. génération des codes EAN-13 internes manquants,
- * 2. choix d'un article et impression d'étiquettes (58 mm × 20 mm, via l'impression du navigateur).
+ * Codes-barres : créer ceux qui manquent (EAN-13 interne, donné par le serveur), puis imprimer
+ * les étiquettes d'un article (rouleau 58 mm, étiquette de 20 mm).
  */
 export default function LabelsPage() {
   const { can, notify, notifyError } = useSession();
-  const articles = useApi<Article[]>("/articles");
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<Article | null>(null);
+  const articles = useApi<Article[]>("/articles?limit=10000");
+  const [q, setQ] = useState("");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [copies, setCopies] = useState("1");
-  const [search, setSearch] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [printing, setPrinting] = useState(false);
 
-  const missing = (articles.data ?? []).filter((a) => !a.barcode);
-  const labelled = (articles.data ?? []).filter((a) => a.barcode && (!search || `${a.designation} ${a.reference} ${a.barcode}`.toLowerCase().includes(search.toLowerCase())));
-  const n = Math.min(Math.max(Number(copies) || 0, 0), 999);
-
-  useEffect(() => {
-    if (!printing) return;
-    const t = setTimeout(() => {
-      window.print();
-      setPrinting(false);
-    }, 100);
-    return () => clearTimeout(t);
-  }, [printing]);
+  const missing = (articles.data ?? []).filter((a) => !a.barcode).length;
+  const rows = useMemo(() => {
+    const words = searchable(q).split(/\s+/).filter(Boolean);
+    return (articles.data ?? []).filter((a) => {
+      const text = searchable(`${a.designation} ${a.productRef ?? ""} ${a.reference} ${a.barcode ?? ""}`);
+      return words.every((w) => text.includes(w));
+    });
+  }, [articles.data, q]);
+  const { visible, more } = useMore(rows, q);
+  const selected = articles.data?.find((a) => a.id === selectedId && a.barcode);
+  const n = Math.min(Number(copies) || 0, 999);
 
   const generate = async () => {
     setBusy(true);
     try {
-      const res = await api<unknown[]>("/barcodes/generate", { body: {} });
-      notify(`${res.length} code(s)-barres générés.`);
-      setConfirm(false);
+      const created = await api<unknown[]>("/barcodes/generate", { body: {} });
+      notify(created.length > 1 ? `${created.length} codes-barres créés.` : "1 code-barres créé.");
+      setAsking(false);
       await articles.reload();
     } catch (e) {
       notifyError(e);
@@ -51,84 +50,83 @@ export default function LabelsPage() {
     }
   };
 
-  const pick = async (code: string) => {
-    try {
-      const r = await api<Lookup>(`/lookup?code=${encodeURIComponent(code)}`);
-      const a = r.matches[0]?.article;
-      if (!a) notify(`Code inconnu : ${code}.`, true);
-      else if (!a.barcode) notify(`${a.designation} n'a pas encore de code-barres : générez-le d'abord.`, true);
-      else setSelected(a);
-    } catch (e) {
-      notifyError(e);
-    }
-  };
+  const label = (a: Article, height: number) => (
+    <>
+      <span className="label-name">{a.designation}</span>
+      <span className="label-ref">{a.reference}</span>
+      <BarcodeSvg value={a.barcode!} height={height} />
+    </>
+  );
 
   return (
-    <ScreenScaffold title="Codes-barres" wide>
-      {!articles.data ? (
-        <Loading />
+    <div className="page">
+      <PageHead title="Codes-barres" text="Choisissez un article pour imprimer ses étiquettes." />
+      {articles.error || !articles.data ? (
+        <Waiting of={articles} />
       ) : (
-        <div className="grid-2">
-          <div className="stack">
-            <SectionCard title={`1. À générer (${missing.length})`}>
-              {missing.length === 0 ? (
-                <span className="muted">Tous les articles actifs ont un code-barres.</span>
-              ) : (
-                <>
-                  <div className="list">
-                    {missing.slice(0, 10).map((a) => (
-                      <div key={a.id} className="list-item"><span className="grow ellipsis">{a.designation}</span><span className="muted">{a.reference}</span></div>
-                    ))}
-                  </div>
-                  {missing.length > 10 && <span className="muted">… et {missing.length - 10} autre(s).</span>}
-                  {can("MANAGE_ARTICLES") && <Button icon={<Wand2 size={20} />} onClick={() => setConfirm(true)}>Générer</Button>}
-                </>
-              )}
-            </SectionCard>
-            <SectionCard title="2. Choisir un article">
-              <ScanInput label="Scanner le code, la référence ou un n° de série" onScan={pick} autoFocus={false} />
-              <TextField label="…ou rechercher" value={search} onChange={setSearch} />
-              <div className="list" style={{ maxHeight: 360, overflow: "auto" }}>
-                {labelled.map((a) => (
-                  <button key={a.id} className="list-item" onClick={() => setSelected(a)}>
-                    <span className="grow"><div className="list-title ellipsis">{a.designation}</div><div className="list-sub">{a.reference} · {a.barcode}</div></span>
-                  </button>
-                ))}
+        <>
+          {missing > 0 && (
+            <section className="call">
+              <div>
+                <h2>{missing > 1 ? `${missing} articles n'ont pas de code-barres.` : "1 article n'a pas de code-barres."}</h2>
+                <p>{can("MANAGE_ARTICLES") ? "Le système peut créer les codes à votre place." : "Demandez à un responsable de les créer."}</p>
               </div>
-            </SectionCard>
-          </div>
-          <SectionCard title="Aperçu et impression">
-            {!selected ? (
-              <span className="muted">Choisissez un article pour afficher son étiquette.</span>
-            ) : (
-              <>
-                <div className="label-preview">
-                  <span className="label-name">{selected.designation}</span>
-                  <span className="label-ref">{selected.reference}</span>
-                  <BarcodeSvg value={selected.barcode!} />
+              {can("MANAGE_ARTICLES") && <Button size="big" onClick={() => setAsking(true)}>Créer les codes</Button>}
+            </section>
+          )}
+          <div className="filters"><SearchBox label="Chercher un article" value={q} onChange={setQ} /></div>
+          <div className="split">
+            <div className="card table-card">
+              <table className="table" style={{ minWidth: 560 }}>
+                <thead>
+                  <tr><th scope="col" style={{ width: "60%" }}>Article</th><th scope="col">Code-barres</th></tr>
+                </thead>
+                <tbody>
+                  {visible.map((a) =>
+                    a.barcode ? (
+                      <tr key={a.id} className={`pick ${a.id === selected?.id ? "sel" : ""}`} onClick={() => setSelectedId(a.id)}>
+                        <th scope="row"><button type="button" className="name" aria-expanded={a.id === selected?.id}>{a.designation}</button><div className="ref">{refs(a.productRef, a.reference)}</div></th>
+                        <td>{a.barcode}</td>
+                      </tr>
+                    ) : (
+                      <tr key={a.id} className="off">
+                        <th scope="row"><div className="name">{a.designation}</div><div className="ref">{refs(a.productRef, a.reference)}</div></th>
+                        <td>Pas encore de code</td>
+                      </tr>
+                    ),
+                  )}
+                </tbody>
+              </table>
+              {rows.length === 0 && <p className="empty">{q ? "Aucun article trouvé. Essayez un autre mot." : "Il n'y a pas encore d'article."}</p>}
+              {more}
+            </div>
+            {selected && (
+              <section className="card detail" aria-label="Étiquettes à imprimer">
+                <div className="detail-head">
+                  <div><h2>{selected.designation}</h2><div className="small">{refs(selected.productRef, selected.reference)}</div></div>
+                  <CloseButton onClick={() => setSelectedId(null)} />
                 </div>
-                <TextField label="Nombre d'étiquettes (1 à 999)" value={copies} onChange={setCopies} inputMode="numeric" />
-                <Button icon={<Printer size={20} />} disabled={n < 1} onClick={() => setPrinting(true)}>Imprimer {n} étiquette(s)</Button>
-                <span className="muted">Rouleau 58 mm, étiquette de 2 cm. Choisissez l&apos;imprimante d&apos;étiquettes dans la fenêtre d&apos;impression.</span>
-              </>
+                <div className="label-preview">{label(selected, 40)}</div>
+                <Field label="Combien d'étiquettes ?" help="999 au plus.">
+                  <input value={copies} onChange={(e) => setCopies(e.target.value.replace(/\D/g, "").slice(0, 3))} inputMode="numeric" />
+                </Field>
+                <Button size="big" icon={<Printer size={22} aria-hidden />} onClick={() => setPrinting(true)} disabled={n < 1}>Imprimer {n > 0 && plural(n, "étiquette", "étiquettes")}</Button>
+                <p className="small">Dans la fenêtre suivante, choisissez l&apos;imprimante d&apos;étiquettes (rouleau de 58 mm).</p>
+              </section>
             )}
-          </SectionCard>
-        </div>
+          </div>
+        </>
       )}
       {printing && selected && (
-        <div className="print-area">
-          {Array.from({ length: n }, (_, i) => (
-            <div key={i} className="print-label">
-              <span className="label-name">{selected.designation}</span>
-              <span className="label-ref">{selected.reference}</span>
-              <BarcodeSvg value={selected.barcode!} height={30} />
-            </div>
-          ))}
-        </div>
+        <PrintJob page="margin: 0;" onDone={() => setPrinting(false)}>
+          {Array.from({ length: n }, (_, i) => <div key={i} className="print-label">{label(selected, 30)}</div>)}
+        </PrintJob>
       )}
-      <ConfirmDialog open={confirm} title="Générer les codes-barres ?" confirmLabel="Générer" onConfirm={generate} onCancel={() => setConfirm(false)} busy={busy}>
-        Un code EAN-13 interne (commençant par 2) sera attribué à chacun des {missing.length} article(s) sans code-barres.
-      </ConfirmDialog>
-    </ScreenScaffold>
+      {asking && (
+        <Dialog title="Créer les codes-barres ?" onClose={() => setAsking(false)} confirm={{ label: "Oui, créer", onClick: generate, disabled: busy }}>
+          <p>{missing > 1 ? `Un code est donné à chacun des ${missing} articles qui n'en ont pas.` : "Un code est donné à l'article qui n'en a pas."} Les codes existants ne changent pas.</p>
+        </Dialog>
+      )}
+    </div>
   );
 }

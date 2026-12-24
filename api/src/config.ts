@@ -10,6 +10,13 @@ export const config = {
   host: process.env.HOST ?? "0.0.0.0",
   databaseUrl: required("DATABASE_URL", "postgres://stihl:stihl@localhost:5432/stihl"),
   jwtSecret: required("JWT_SECRET", process.env.NODE_ENV === "production" ? undefined : "dev-secret-change-me"),
+  /**
+   * Secret qui chiffre la clé de synchronisation des tablettes dans la base. Facultatif : à défaut,
+   * JWT_SECRET (changer ce secret oblige alors à régénérer la clé dans le site web).
+   */
+  get syncKeySecret(): string {
+    return process.env.SYNC_KEY_SECRET || this.jwtSecret;
+  },
   /** Durée de validité d'une connexion (web et tablette). */
   tokenTtl: process.env.TOKEN_TTL ?? "12h",
   /** Origines autorisées pour le navigateur, séparées par des virgules ; vide = toutes. */

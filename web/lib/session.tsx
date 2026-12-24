@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, setUnauthorizedHandler, tokenStore } from "./api";
 import type { CurrentUser, Permission } from "./types";
 
@@ -102,26 +102,41 @@ export function useSession() {
   return ctx;
 }
 
-/** Chargement d'une ressource de l'API, avec rechargement manuel. */
-export function useApi<T>(path: string | null, deps: unknown[] = []) {
+/**
+ * Chargement d'une ressource de l'API, avec rechargement manuel.
+ * [live] : relire aussi quand on revient sur la page (les tablettes ont pu changer le stock entre-temps).
+ * À ne pas mettre sur un formulaire : la relecture effacerait la saisie.
+ */
+export function useApi<T>(path: string | null, { live = false }: { live?: boolean } = {}) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
+  const latest = useRef(0);
   const load = useCallback(async () => {
     if (!path) return;
+    // Une réponse lente ne remplace pas celle d'une demande plus récente.
+    const turn = ++latest.current;
     setLoading(true);
     try {
-      setData(await api<T>(path));
+      const result = await api<T>(path);
+      if (turn !== latest.current) return;
+      setData(result);
       setError(null);
     } catch (e) {
+      if (turn !== latest.current) return;
       setError(e instanceof ApiError ? e : new ApiError(0, "ERROR", "Erreur inattendue."));
     } finally {
-      setLoading(false);
+      if (turn === latest.current) setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, ...deps]);
+  }, [path]);
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    if (!live) return;
+    const onVisible = () => document.visibilityState === "visible" && void load();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [live, load]);
   return { data, error, loading, reload: load, setData };
 }

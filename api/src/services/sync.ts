@@ -32,6 +32,7 @@ const ArticleCreateOp = z.object({
   tempId,
   data: z.object({
     designation: z.string(),
+    productRef: z.string().nullable().optional(),
     categoryId: z.number().int().positive().nullable().optional(),
     minimumQuantity: z.number().int().default(0),
     barcode: z.string().nullable().optional(),
@@ -170,7 +171,7 @@ const TABLES: { name: string; columns: string }[] = [
   // La connexion hors ligne demandera un appareil enregistré (à concevoir), pas un simple jeton utilisateur.
   { name: "users", columns: "id, display_name, role_id, is_active, must_change_pin, is_offline_account, updated_at" },
   { name: "categories", columns: "id, name, is_active, updated_at" },
-  { name: "articles", columns: "id, reference, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path, is_active, created_at, updated_at, last_stock_movement_at, client_uuid" },
+  { name: "articles", columns: "id, reference, product_ref, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path, is_active, created_at, updated_at, last_stock_movement_at, client_uuid" },
   { name: "barcodes", columns: "id, article_id, raw_value, normalized_value, symbology, created_at" },
   { name: "serial_numbers", columns: "id, article_id, raw_value, normalized_value, status, created_at, updated_at" },
   { name: "inventory_sessions", columns: "id, reference, status, started_at, finished_at, posted_at, cancelled_at, started_by_user_id, posted_by_user_id, notes" },

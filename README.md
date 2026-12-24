@@ -13,7 +13,7 @@ s'y connectent. Les utilisateurs, rôles, articles, mouvements et inventaires vi
 | Dossier | Rôle |
 |---|---|
 | `api/` | API REST : toutes les règles métier et tous les droits. Schéma : `api/src/db/migrations/001_init.sql` |
-| `web/` | Interface web, mêmes écrans et mêmes libellés que l'application Android |
+| `web/` | Interface web pour ordinateur : consulter, gérer, imprimer et exporter (mêmes comptes et mêmes couleurs que l'application Android) |
 | `sage-connector/` | Emplacement réservé pour l'export vers Sage ERP (vide, méthode à confirmer) |
 | `docs/` | Contrat de synchronisation pour l'application Android |
 
@@ -25,8 +25,34 @@ docker compose up -d --build
 ```
 
 - Web : `http://<serveur>:3000`. Premier lancement : compte **Administrateur**, code PIN provisoire **0000**, à changer tout de suite.
-- API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`).
+- API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`). Tous les échanges des tablettes sont chiffrés avec la **clé de synchronisation** générée dans le site web (Paramètres > Clé de synchronisation) : voir [docs/sync.md](docs/sync.md).
 - Les données sont dans le volume Docker `db-data`.
+
+## Importer une liste d'articles
+
+Le script SQL (Ref°, nom, famille) n'est pas dans ce dépôt, car il contient les données de l'entreprise. Une fois le serveur démarré, à côté de `docker-compose.yml` :
+
+```bash
+docker compose cp articles.sql db:/tmp/articles.sql
+docker compose exec db psql -U stihl -d stihl -f /tmp/articles.sql   # POSTGRES_USER et POSTGRES_DB de .env
+```
+
+Il ajoute seulement les articles dont la Ref° n'existe pas encore : rien n'est modifié ni supprimé, et on peut le relancer sans doublon.
+
+## Site web et tablette : qui fait quoi
+
+| | Site web (ordinateur) | Tablette |
+|---|---|---|
+| Voir les articles, l'historique, les inventaires | oui, en tableaux avec recherche et filtres | oui |
+| Créer et modifier un article, imprimer les étiquettes | oui | oui |
+| Entrées, sorties, scanner, compter | non | oui |
+| Commencer, vérifier et valider un inventaire | oui | oui |
+| Imprimer une liste (A4) ou l'exporter (Excel) | oui | non |
+| Utilisateurs, rôles, clé des tablettes | oui (administrateur) | comptes et rôles seulement |
+
+- Le site est écrit avec des mots simples : « Bientôt fini », « Plus de stock », « Il manque 2 », « Annuler ».
+- **Imprimer** et **Exporter (Excel)** donnent exactement les lignes affichées, avec la recherche et le filtre choisis.
+- Les fichiers Excel et les feuilles A4 sont faits par le navigateur : rien à installer sur le serveur.
 
 ## Règles reprises de l'application Android (schéma v3)
 
@@ -35,6 +61,7 @@ docker compose up -d --build
 - Registre des mouvements **immuable** (correction = contrepassation), stock **jamais négatif**, articles **jamais supprimés** (archivage).
   Ces règles sont aussi appliquées par PostgreSQL (contraintes et déclencheurs).
 - Suivi à l'unité par n° de série ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
+- **Ref°** (`articles.product_ref`) : vraie référence du produit (ex. `0000-007-3600`), facultative, modifiable et unique. Elle ne remplace pas le numéro `ART-000001`.
 - Clés d'idempotence (UUID) sur mouvements, contrepassations et scans : un renvoi ne crée jamais de doublon.
 - **Un seul inventaire ouvert** à la fois ; il bloque entrées et sorties pour tous les utilisateurs.
 
