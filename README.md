@@ -76,7 +76,7 @@ Un article se compte **par quantité**. Pour une machine, cochez « N° de séri
 - Rôles : Administrateur (tout, non modifiable), Responsable, Opérateur, + rôles personnalisés, un interrupteur par droit (12 droits). L'interface masque, **le serveur refuse**.
 - Registre des mouvements **immuable** (correction = contrepassation), stock **jamais négatif**, articles **jamais supprimés** (archivage).
   Ces règles sont aussi appliquées par PostgreSQL (contraintes et déclencheurs).
-- Stock par quantité, ou à l'unité par n° de série si l'article est réglé ainsi ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
+- Stock par quantité, ou à l'unité par n° de série si l'article est réglé ainsi ; un seul code-barres par article (créé par le serveur ou scanné, remplaçable) ; étiquettes sur planche A4 de 65 (5 × 13, 38 × 21,2 mm) ou rouleau de 58 mm ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
 - **Ref°** (`articles.product_ref`) : vraie référence du produit (ex. `0000-007-3600`), facultative, modifiable et unique. Elle ne remplace pas le numéro `ART-000001`.
 - Clés d'idempotence (UUID) sur mouvements, contrepassations et scans : un renvoi ne crée jamais de doublon.
 - **Un seul inventaire ouvert** à la fois ; il bloque entrées et sorties pour tous les utilisateurs.

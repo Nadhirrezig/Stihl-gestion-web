@@ -313,6 +313,34 @@ test("inventaire par quantité : +1 par scan, nombre saisi, annulation du dernie
   assert.deepEqual((await call("GET", "/api/integrity")).body.issues, []);
 });
 
+test("code-barres : créé pour un seul article, puis remplacé par celui de la boîte", async () => {
+  const create = async (body: object = {}) => (await call("POST", "/api/articles", { designation: "Lanceur", ...body })).body.id;
+  const [a, b, other] = [await create(), await create({ serialNumbers: ["LAN-1"] }), await create({ barcode: "4006381333931" })];
+  const get = async (id: number) => (await call("GET", `/api/articles/${id}`)).body;
+
+  assert.equal((await call("PUT", `/api/articles/${a}/barcode`, { value: "X-1" })).status, 404);
+  const created = await call("POST", `/api/articles/${a}/barcode/generate`);
+  assert.equal(created.status, 201);
+  assert.match(created.body.code, /^20\d{11}$/);
+  const before = await get(a);
+  assert.equal(before.barcode, created.body.code);
+  assert.equal((await get(b)).barcode, null);
+  assert.equal((await call("POST", `/api/articles/${a}/barcode/generate`)).body.error.code, "INVALID_STATE");
+
+  const replace = (value: string) => call("PUT", `/api/articles/${a}/barcode`, { value });
+  assert.match((await replace("4006381333931")).body.error.message, /déjà associé/);
+  assert.match((await replace("lan-1")).body.error.message, /n° de série/);
+  assert.equal((await get(other)).barcode, "4006381333931");
+  assert.equal((await replace(created.body.code)).status, 200);
+  assert.equal((await replace("5901234123457")).status, 200);
+  const after = await get(a);
+  assert.deepEqual([after.barcode, after.barcodeId], ["5901234123457", before.barcodeId]);
+  const lookup = async (code: string) => (await call("GET", `/api/lookup?code=${code}`)).body.status;
+  assert.deepEqual([await lookup("5901234123457"), await lookup(created.body.code)], ["FOUND", "UNKNOWN"]);
+  const pulled = (await call("GET", "/api/sync/pull?since=0")).body.changes.barcodes.find((x: any) => x.article_id === a);
+  assert.equal(pulled.raw_value, "5901234123457");
+});
+
 test("la base refuse elle-même de modifier ou supprimer le registre", async () => {
   await assert.rejects(pool.query("UPDATE stock_movements SET quantity = 5"), /MOUVEMENT_IMMUABLE/);
   await assert.rejects(pool.query("DELETE FROM stock_movements"), /MOUVEMENT_IMMUABLE/);

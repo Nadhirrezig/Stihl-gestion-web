@@ -262,6 +262,28 @@ export async function addBarcode(actorId: number, articleId: number, raw: string
   });
 }
 
+/**
+ * Remplace le code de l'article (ex. code créé ici, puis code du fabricant scanné sur la boîte). La ligne est
+ * modifiée, pas supprimée : les scans d'inventaire qui y sont liés restent, avec leur valeur lue d'origine.
+ */
+export async function replaceBarcode(actorId: number, articleId: number, raw: string) {
+  return tx(async (db) => {
+    await requireActor(db, actorId, "MANAGE_ARTICLES");
+    const barcode = (await db.query("SELECT id, normalized_value FROM barcodes WHERE article_id = $1 FOR UPDATE", [articleId])).rows[0];
+    if (!barcode) throw Errors.notFound("Code-barres");
+    const code = Validators.barcode(raw);
+    if (code.normalized !== barcode.normalized_value) {
+      await ensureBarcodeFree(db, code.raw, code.normalized);
+      await db.query("UPDATE barcodes SET raw_value = $2, normalized_value = $3, symbology = NULL WHERE id = $1", [
+        barcode.id,
+        code.raw,
+        code.normalized,
+      ]);
+    }
+    return barcode.id as number;
+  });
+}
+
 export async function removeBarcode(actorId: number, barcodeId: number) {
   await tx(async (db) => {
     await requireActor(db, actorId, "MANAGE_ARTICLES");
@@ -275,9 +297,40 @@ export async function removeBarcode(actorId: number, barcodeId: number) {
 }
 
 /**
- * Attribue en une transaction un code EAN-13 interne (préfixe 2) à chaque article actif sans code-barres.
- * Le code dérive de l'identifiant serveur de l'article ; s'il est pris, le préfixe suivant (21…29) est essayé.
+ * Donne à l'article un code EAN-13 interne (préfixe 2). Le code dérive de l'identifiant serveur de l'article ;
+ * s'il est pris, le préfixe suivant (21…29) est essayé.
  */
+async function giveInternalBarcode(db: Db, article: { id: number; reference: string }) {
+  let code: string | null = null;
+  for (let prefix = 20; prefix <= 29 && !code; prefix++) {
+    const candidate = internalEan13(prefix, article.id);
+    const taken = (await db.query(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM barcodes WHERE normalized_value = $1)
+          OR EXISTS (SELECT 1 FROM serial_numbers WHERE normalized_value = $1)
+          OR EXISTS (SELECT 1 FROM articles WHERE upper(reference) = $1)`,
+      [candidate],
+    )).rows[0];
+    if (!taken) code = candidate;
+  }
+  if (!code) throw Errors.invalidState(`Aucun code-barres libre pour l'article ${article.reference} : attribuez-lui un code à la main.`);
+  await db.query("INSERT INTO barcodes(article_id, raw_value, normalized_value, symbology) VALUES ($1,$2,$2,$3)", [article.id, code, EAN13_SYMBOLOGY]);
+  return code;
+}
+
+/** Crée le code interne d'un seul article ; un code existant n'est jamais remplacé. */
+export async function generateBarcode(actorId: number, articleId: number) {
+  return tx(async (db) => {
+    await requireActor(db, actorId, "MANAGE_ARTICLES");
+    const article = (await db.query("SELECT id, reference, is_active FROM articles WHERE id = $1 FOR UPDATE", [articleId])).rows[0];
+    if (!article) throw Errors.notFound("Article");
+    if (!article.is_active) throw Errors.invalidState("Cet article est archivé : remettez-le dans la liste avant de lui créer un code-barres.");
+    const existing = (await db.query("SELECT raw_value FROM barcodes WHERE article_id = $1", [articleId])).rows[0];
+    if (existing) throw Errors.invalidState(`Cet article a déjà un code-barres (${existing.raw_value}).`);
+    return giveInternalBarcode(db, article);
+  });
+}
+
+/** Crée en une transaction le code interne de chaque article actif sans code-barres (écran de la tablette). */
 export async function generateMissingBarcodes(actorId: number) {
   return tx(async (db) => {
     await requireActor(db, actorId, "MANAGE_ARTICLES");
@@ -288,20 +341,7 @@ export async function generateMissingBarcodes(actorId: number) {
     )).rows;
     const generated: { articleId: number; reference: string; designation: string; code: string }[] = [];
     for (const a of articles) {
-      let code: string | null = null;
-      for (let prefix = 20; prefix <= 29 && !code; prefix++) {
-        const candidate = internalEan13(prefix, a.id);
-        const taken = (await db.query(
-          `SELECT 1 WHERE EXISTS (SELECT 1 FROM barcodes WHERE normalized_value = $1)
-              OR EXISTS (SELECT 1 FROM serial_numbers WHERE normalized_value = $1)
-              OR EXISTS (SELECT 1 FROM articles WHERE upper(reference) = $1)`,
-          [candidate],
-        )).rows[0];
-        if (!taken) code = candidate;
-      }
-      if (!code) throw Errors.invalidState(`Aucun code-barres libre pour l'article ${a.reference} : attribuez-lui un code à la main.`);
-      await db.query("INSERT INTO barcodes(article_id, raw_value, normalized_value, symbology) VALUES ($1,$2,$2,$3)", [a.id, code, EAN13_SYMBOLOGY]);
-      generated.push({ articleId: a.id, reference: a.reference, designation: a.designation, code });
+      generated.push({ articleId: a.id, reference: a.reference, designation: a.designation, code: await giveInternalBarcode(db, a) });
     }
     return generated;
   });

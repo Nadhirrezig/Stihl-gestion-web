@@ -197,6 +197,14 @@ export async function registerRoutes(app: FastifyInstance) {
       reply.code(201);
       return { id: await articles.addBarcode(req.userId, params(req).id, body.value) };
     });
+    api.put("/api/articles/:id/barcode", async (req) => {
+      const body = z.object({ value: z.string() }).parse(req.body);
+      return { id: await articles.replaceBarcode(req.userId, params(req).id, body.value) };
+    });
+    api.post("/api/articles/:id/barcode/generate", async (req, reply) => {
+      reply.code(201);
+      return { code: await articles.generateBarcode(req.userId, params(req).id) };
+    });
     api.delete("/api/barcodes/:id", async (req) => {
       await articles.removeBarcode(req.userId, params(req).id);
       return { ok: true };
