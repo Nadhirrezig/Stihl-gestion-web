@@ -6,7 +6,7 @@ import { BarcodeSvg } from "@/components/BarcodeSvg";
 import { PrintJob } from "@/components/Export";
 import { Button, CloseButton, Dialog, Field, PageHead, SearchBox, useMore, Waiting } from "@/components/ui";
 import { api } from "@/lib/api";
-import { plural, searchable } from "@/lib/format";
+import { plural, refs, searchable } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { Article } from "@/lib/types";
 
@@ -28,7 +28,7 @@ export default function LabelsPage() {
   const rows = useMemo(() => {
     const words = searchable(q).split(/\s+/).filter(Boolean);
     return (articles.data ?? []).filter((a) => {
-      const text = searchable(`${a.designation} ${a.reference} ${a.barcode ?? ""}`);
+      const text = searchable(`${a.designation} ${a.productRef ?? ""} ${a.reference} ${a.barcode ?? ""}`);
       return words.every((w) => text.includes(w));
     });
   }, [articles.data, q]);
@@ -85,12 +85,12 @@ export default function LabelsPage() {
                   {visible.map((a) =>
                     a.barcode ? (
                       <tr key={a.id} className={`pick ${a.id === selected?.id ? "sel" : ""}`} onClick={() => setSelectedId(a.id)}>
-                        <th scope="row"><button type="button" className="name" aria-expanded={a.id === selected?.id}>{a.designation}</button><div className="ref">{a.reference}</div></th>
+                        <th scope="row"><button type="button" className="name" aria-expanded={a.id === selected?.id}>{a.designation}</button><div className="ref">{refs(a.productRef, a.reference)}</div></th>
                         <td>{a.barcode}</td>
                       </tr>
                     ) : (
                       <tr key={a.id} className="off">
-                        <th scope="row"><div className="name">{a.designation}</div><div className="ref">{a.reference}</div></th>
+                        <th scope="row"><div className="name">{a.designation}</div><div className="ref">{refs(a.productRef, a.reference)}</div></th>
                         <td>Pas encore de code</td>
                       </tr>
                     ),
@@ -103,7 +103,7 @@ export default function LabelsPage() {
             {selected && (
               <section className="card detail" aria-label="Étiquettes à imprimer">
                 <div className="detail-head">
-                  <div><h2>{selected.designation}</h2><div className="small">{selected.reference}</div></div>
+                  <div><h2>{selected.designation}</h2><div className="small">{refs(selected.productRef, selected.reference)}</div></div>
                   <CloseButton onClick={() => setSelectedId(null)} />
                 </div>
                 <div className="label-preview">{label(selected, 40)}</div>

@@ -57,6 +57,13 @@ export const Validators = {
 
   barcode: (raw: string) => code(raw, "Le code-barres"),
   serial: (raw: string) => code(raw, "Le numéro de série"),
+  /** « Ref° » du produit : facultative, sans espaces, écrite comme l'utilisateur l'a saisie. */
+  productRef(raw: string | null | undefined): string | null {
+    const value = Normalizer.cleanRaw(raw ?? "").replace(/\s+/g, "");
+    if (!value) return null;
+    if (value.length > Limits.MAX_CODE) throw Errors.validation(`La Ref° est trop longue (${Limits.MAX_CODE} max).`);
+    return value;
+  },
 
   /** Valide une liste de n° de série et refuse les doublons dans la même saisie. */
   serialList(raws: string[]): CodePair[] {

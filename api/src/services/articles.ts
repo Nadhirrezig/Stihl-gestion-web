@@ -13,7 +13,7 @@ import { articleSelect, toArticle, toSerial } from "./mappers.js";
 
 export type ArticleFilter = { q?: string; includeArchived?: boolean; categoryId?: number; limit?: number };
 
-/** Recherche par désignation, référence, code-barres ou n° de série. */
+/** Recherche par désignation, Ref°, référence, code-barres ou n° de série. */
 export async function listArticles(filter: ArticleFilter) {
   const params: unknown[] = [];
   const where: string[] = [];
@@ -28,7 +28,7 @@ export async function listArticles(filter: ArticleFilter) {
     const p = `$${params.length}`;
     params.push(`%${escapeLike(Normalizer.code(text))}%`);
     const c = `$${params.length}`;
-    where.push(`(a.designation ILIKE ${p} OR a.reference ILIKE ${p} OR b.normalized_value LIKE ${c}
+    where.push(`(a.designation ILIKE ${p} OR a.reference ILIKE ${p} OR a.product_ref ILIKE ${p} OR b.normalized_value LIKE ${c}
       OR EXISTS (SELECT 1 FROM serial_numbers s WHERE s.article_id = a.id AND s.normalized_value LIKE ${c}))`);
   }
   params.push(filter.limit ?? 1000);
@@ -67,6 +67,7 @@ export async function metrics() {
 
 export type NewArticleInput = {
   designation: string;
+  productRef?: string | null;
   categoryId?: number | null;
   minimumQuantity: number;
   barcode?: string | null;
@@ -77,6 +78,13 @@ export type NewArticleInput = {
   deviceId?: string | null;
   clientCreatedAt?: string | null;
 };
+
+async function ensureProductRefFree(db: Db, productRef: string, exceptId: number | null) {
+  const owner = (await db.query("SELECT id, reference, designation FROM articles WHERE upper(product_ref) = upper($1)", [productRef])).rows[0];
+  if (owner && owner.id !== exceptId) {
+    throw Errors.validation(`La Ref° ${productRef} est déjà celle de l'article ${owner.designation} (${owner.reference}).`);
+  }
+}
 
 async function ensureBarcodeFree(db: Db, raw: string, normalized: string) {
   const owner = (await db.query(
@@ -103,6 +111,8 @@ export async function createArticleIn(db: Db, actorId: number, input: NewArticle
   const actor = await requireActor(db, actorId, "MANAGE_ARTICLES");
   const designation = Validators.designation(input.designation);
   const minimum = Validators.nonNegativeQuantity(input.minimumQuantity ?? 0, "Le stock minimum");
+  const productRef = Validators.productRef(input.productRef);
+  if (productRef) await ensureProductRefFree(db, productRef, null);
   if (input.categoryId) await requireActiveCategory(db, input.categoryId);
   const barcode = input.barcode && input.barcode.trim() ? Validators.barcode(input.barcode) : null;
   if (barcode) await ensureBarcodeFree(db, barcode.raw, barcode.normalized);
@@ -117,10 +127,10 @@ export async function createArticleIn(db: Db, actorId: number, input: NewArticle
   const seq = (await db.query("SELECT nextval('article_ref_seq')::int AS n")).rows[0].n;
   const reference = articleReference(seq);
   const { rows } = await db.query(
-    `INSERT INTO articles(reference, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path,
+    `INSERT INTO articles(reference, product_ref, designation, category_id, initial_quantity, minimum_quantity, current_quantity, image_path,
                           client_uuid, device_id)
-     VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8) RETURNING id`,
-    [reference, designation, input.categoryId ?? null, serials.length, minimum, input.imagePath ?? null, input.clientUuid ?? null, input.deviceId ?? null],
+     VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9) RETURNING id`,
+    [reference, productRef, designation, input.categoryId ?? null, serials.length, minimum, input.imagePath ?? null, input.clientUuid ?? null, input.deviceId ?? null],
   );
   const articleId: number = rows[0].id;
   if (barcode) {
@@ -154,7 +164,7 @@ export const createArticle = (actorId: number, input: NewArticleInput) => tx((db
 export async function updateArticle(
   actorId: number,
   id: number,
-  input: { designation: string; categoryId?: number | null; minimumQuantity: number; imagePath?: string | null },
+  input: { designation: string; productRef?: string | null; categoryId?: number | null; minimumQuantity: number; imagePath?: string | null },
 ) {
   await tx(async (db) => {
     await requireActor(db, actorId, "MANAGE_ARTICLES");
@@ -162,15 +172,17 @@ export async function updateArticle(
     if (!current) throw Errors.notFound("Article");
     const designation = Validators.designation(input.designation);
     const minimum = Validators.nonNegativeQuantity(input.minimumQuantity, "Le stock minimum");
+    const productRef = input.productRef === undefined ? current.product_ref : Validators.productRef(input.productRef);
+    if (productRef && productRef !== current.product_ref) await ensureProductRefFree(db, productRef, id);
     const categoryId = input.categoryId ?? null;
     if (categoryId && categoryId !== current.category_id) await requireActiveCategory(db, categoryId);
     const imagePath = input.imagePath === undefined ? current.image_path : input.imagePath;
-    const changed = designation !== current.designation || categoryId !== current.category_id ||
+    const changed = designation !== current.designation || productRef !== current.product_ref || categoryId !== current.category_id ||
       minimum !== current.minimum_quantity || imagePath !== current.image_path;
     if (changed) {
       await db.query(
-        "UPDATE articles SET designation = $2, category_id = $3, minimum_quantity = $4, image_path = $5, updated_at = now() WHERE id = $1",
-        [id, designation, categoryId, minimum, imagePath],
+        "UPDATE articles SET designation = $2, category_id = $3, minimum_quantity = $4, image_path = $5, product_ref = $6, updated_at = now() WHERE id = $1",
+        [id, designation, categoryId, minimum, imagePath, productRef],
       );
     }
   });

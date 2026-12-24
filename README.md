@@ -28,6 +28,17 @@ docker compose up -d --build
 - API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`). Tous les échanges des tablettes sont chiffrés avec la **clé de synchronisation** générée dans le site web (Paramètres > Clé de synchronisation) : voir [docs/sync.md](docs/sync.md).
 - Les données sont dans le volume Docker `db-data`.
 
+## Importer une liste d'articles
+
+Le script SQL (Ref°, nom, famille) n'est pas dans ce dépôt, car il contient les données de l'entreprise. Une fois le serveur démarré, à côté de `docker-compose.yml` :
+
+```bash
+docker compose cp articles.sql db:/tmp/articles.sql
+docker compose exec db psql -U stihl -d stihl -f /tmp/articles.sql   # POSTGRES_USER et POSTGRES_DB de .env
+```
+
+Il ajoute seulement les articles dont la Ref° n'existe pas encore : rien n'est modifié ni supprimé, et on peut le relancer sans doublon.
+
 ## Site web et tablette : qui fait quoi
 
 | | Site web (ordinateur) | Tablette |
@@ -50,6 +61,7 @@ docker compose up -d --build
 - Registre des mouvements **immuable** (correction = contrepassation), stock **jamais négatif**, articles **jamais supprimés** (archivage).
   Ces règles sont aussi appliquées par PostgreSQL (contraintes et déclencheurs).
 - Suivi à l'unité par n° de série ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
+- **Ref°** (`articles.product_ref`) : vraie référence du produit (ex. `0000-007-3600`), facultative, modifiable et unique. Elle ne remplace pas le numéro `ART-000001`.
 - Clés d'idempotence (UUID) sur mouvements, contrepassations et scans : un renvoi ne crée jamais de doublon.
 - **Un seul inventaire ouvert** à la fois ; il bloque entrées et sorties pour tous les utilisateurs.
 

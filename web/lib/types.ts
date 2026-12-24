@@ -22,7 +22,10 @@ export type Serial = { id: number; articleId: number; value: string; status: "IN
 
 export type Article = {
   id: number;
+  /** Numéro donné par l'application (ART-000001). */
   reference: string;
+  /** « Ref° » : vraie référence du produit, facultative. */
+  productRef: string | null;
   designation: string;
   categoryId: number | null;
   categoryName: string | null;
@@ -44,6 +47,7 @@ export type Movement = {
   id: number;
   articleId: number;
   articleReference: string;
+  articleProductRef: string | null;
   articleDesignation: string;
   type: MovementType;
   typeLabel: string;
@@ -85,6 +89,7 @@ export type CountLine = {
   id: number;
   articleId: number;
   reference: string;
+  productRef: string | null;
   designation: string;
   theoreticalQuantity: number;
   countedQuantity: number;

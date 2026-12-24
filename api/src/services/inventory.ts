@@ -58,7 +58,7 @@ export async function getSession(id: number) {
 /** Lignes de comptage : théorique (snapshot), compté, écart. */
 export async function sessionLines(sessionId: number) {
   const rows = await query(
-    `SELECT c.*, a.reference, a.designation, a.is_active
+    `SELECT c.*, a.reference, a.product_ref, a.designation, a.is_active
        FROM inventory_counts c JOIN articles a ON a.id = c.article_id
       WHERE c.session_id = $1 ORDER BY lower(a.designation)`,
     [sessionId],
@@ -67,6 +67,7 @@ export async function sessionLines(sessionId: number) {
     id: r.id,
     articleId: r.article_id,
     reference: r.reference,
+    productRef: r.product_ref ?? null,
     designation: r.designation,
     articleActive: r.is_active,
     theoreticalQuantity: r.theoretical_quantity,

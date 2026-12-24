@@ -63,6 +63,9 @@ Décision de nadhir : **un seul compte** sert hors ligne, le même pour toutes l
   accepté **seulement** par `POST /api/sync/push` et `GET /api/sync/pull`. Les écritures sont enregistrées au nom de
   « Compte hors ligne » avec le nom de la tablette (`deviceId`).
 
+La « Ref° » d'un article (vraie référence du produit, ex. `0000-007-3600`) est `product_ref` dans `pull` et `productRef` ailleurs.
+Elle est facultative : une tablette qui ne l'envoie pas dans `PATCH /api/articles/:id` ne l'efface pas.
+
 ## 2. Écrire hors ligne puis envoyer : `POST /api/sync/push`
 
 Hors ligne, la tablette garde ses écritures dans l'ordre, avec des **identifiants temporaires** (`tmp:…`)
@@ -73,7 +76,7 @@ pour ce qu'elle crée. Elle n'invente **jamais** de référence `ART-…` : c'es
   "deviceId": "tablette-atelier-1",
   "operations": [
     { "opId": "<uuid>", "type": "article.create", "tempId": "tmp:42",
-      "data": { "designation": "Filtre", "categoryId": 3, "minimumQuantity": 1, "barcode": null,
+      "data": { "designation": "Filtre", "productRef": null, "categoryId": 3, "minimumQuantity": 1, "barcode": null,
                 "serialNumbers": ["SN1", "SN2"], "clientCreatedAt": "2026-12-20T10:00:00Z" } },
     { "opId": "<uuid>", "type": "movement.record",
       "data": { "articleId": "tmp:42", "movementType": "STOCK_OUT", "serialNumbers": ["SN1"],
