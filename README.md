@@ -13,7 +13,7 @@ s'y connectent. Les utilisateurs, rôles, articles, mouvements et inventaires vi
 | Dossier | Rôle |
 |---|---|
 | `api/` | API REST : toutes les règles métier et tous les droits. Schéma : `api/src/db/migrations/001_init.sql` |
-| `web/` | Interface web, mêmes écrans et mêmes libellés que l'application Android |
+| `web/` | Interface web pour ordinateur : consulter, gérer, imprimer et exporter (mêmes comptes et mêmes couleurs que l'application Android) |
 | `sage-connector/` | Emplacement réservé pour l'export vers Sage ERP (vide, méthode à confirmer) |
 | `docs/` | Contrat de synchronisation pour l'application Android |
 
@@ -27,6 +27,21 @@ docker compose up -d --build
 - Web : `http://<serveur>:3000`. Premier lancement : compte **Administrateur**, code PIN provisoire **0000**, à changer tout de suite.
 - API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`). Tous les échanges des tablettes sont chiffrés avec la **clé de synchronisation** générée dans le site web (Paramètres > Clé de synchronisation) : voir [docs/sync.md](docs/sync.md).
 - Les données sont dans le volume Docker `db-data`.
+
+## Site web et tablette : qui fait quoi
+
+| | Site web (ordinateur) | Tablette |
+|---|---|---|
+| Voir les articles, l'historique, les inventaires | oui, en tableaux avec recherche et filtres | oui |
+| Créer et modifier un article, imprimer les étiquettes | oui | oui |
+| Entrées, sorties, scanner, compter | non | oui |
+| Commencer, vérifier et valider un inventaire | oui | oui |
+| Imprimer une liste (A4) ou l'exporter (Excel) | oui | non |
+| Utilisateurs, rôles, clé des tablettes | oui (administrateur) | comptes et rôles seulement |
+
+- Le site est écrit avec des mots simples : « Bientôt fini », « Plus de stock », « Il manque 2 », « Annuler ».
+- **Imprimer** et **Exporter (Excel)** donnent exactement les lignes affichées, avec la recherche et le filtre choisis.
+- Les fichiers Excel et les feuilles A4 sont faits par le navigateur : rien à installer sur le serveur.
 
 ## Règles reprises de l'application Android (schéma v3)
 

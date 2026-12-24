@@ -8,17 +8,6 @@ export const INVENTORY_PERMISSIONS: Permission[] = ["INVENTORY_START", "INVENTOR
 export type StockStatus = "NORMAL" | "LOW" | "OUT";
 export type MovementType = "OPENING_BALANCE" | "STOCK_IN" | "STOCK_OUT" | "RETURN_IN" | "INVENTORY_GAIN" | "INVENTORY_LOSS" | "REVERSAL";
 
-export const MOVEMENT_LABELS: Record<MovementType, string> = {
-  OPENING_BALANCE: "Stock initial",
-  STOCK_IN: "Entrée",
-  STOCK_OUT: "Sortie",
-  RETURN_IN: "Retour en stock",
-  INVENTORY_GAIN: "Ajustement inventaire (+)",
-  INVENTORY_LOSS: "Ajustement inventaire (−)",
-  REVERSAL: "Contrepassation",
-};
-export const MANUAL_TYPES: MovementType[] = ["STOCK_IN", "STOCK_OUT", "RETURN_IN"];
-
 export type CurrentUser = {
   id: number;
   displayName: string;
@@ -87,6 +76,9 @@ export type Session = {
   startedByName: string;
   postedByName: string | null;
   notes: string | null;
+  includeUncountedAsZero: boolean;
+  /** Totaux, seulement avec ?counts=true. */
+  counts?: { articles: number; counted: number; differences: number };
 };
 
 export type CountLine = {
@@ -99,18 +91,6 @@ export type CountLine = {
   isCounted: boolean;
   difference: number;
   countLastScanAt: string | null;
-};
-
-export type ScanOutcome = {
-  result: string;
-  rawValue: string;
-  articleId: number | null;
-  articleReference: string | null;
-  articleDesignation: string | null;
-  countedQuantity: number | null;
-  message: string;
-  isAccepted: boolean;
-  selectsArticle: boolean;
 };
 
 export type Role = { id: number; name: string; isAdmin: boolean; isOffline: boolean; permissions: Permission[]; userCount?: number };

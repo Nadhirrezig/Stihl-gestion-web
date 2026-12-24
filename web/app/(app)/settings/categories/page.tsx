@@ -1,63 +1,73 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { Pencil, Plus } from "lucide-react";
 import { useState } from "react";
-import { Button, ConfirmDialog, Loading, ScreenScaffold, SectionCard, Switch, TextField } from "@/components/ui";
+import { Button, Dialog, Field, PageHead, Tag, Waiting } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useApi, useSession } from "@/lib/session";
 import type { Category } from "@/lib/types";
 
-/** Catégories : création, renommage, désactivation ; jamais de suppression (CategoriesScreen.kt). */
+/** Catégories : créer, renommer, cacher. Jamais de suppression. */
 export default function CategoriesPage() {
-  const { notify, notifyError } = useSession();
-  const { data, reload } = useApi<Category[]>("/categories");
-  const [editing, setEditing] = useState<{ id?: number; name: string } | null>(null);
+  const { can, notify, notifyError } = useSession();
+  const categories = useApi<Category[]>("/categories");
+  const [draft, setDraft] = useState<{ id?: number; name: string; isActive: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canEdit = can("MANAGE_CATEGORIES");
 
   const save = async () => {
-    if (!editing) return;
+    if (!draft) return;
+    setBusy(true);
     try {
-      if (editing.id) await api(`/categories/${editing.id}`, { method: "PATCH", body: { name: editing.name } });
-      else await api("/categories", { body: { name: editing.name } });
-      notify(editing.id ? "Catégorie renommée." : "Catégorie créée.");
-      setEditing(null);
-      await reload();
+      if (draft.id) await api(`/categories/${draft.id}`, { method: "PATCH", body: { name: draft.name, isActive: draft.isActive } });
+      else await api("/categories", { body: { name: draft.name } });
+      notify(draft.id ? "Catégorie enregistrée." : "Catégorie créée.");
+      setDraft(null);
+      await categories.reload();
     } catch (e) {
       notifyError(e);
-    }
-  };
-
-  const toggle = async (c: Category, active: boolean) => {
-    try {
-      await api(`/categories/${c.id}`, { method: "PATCH", body: { isActive: active } });
-      await reload();
-    } catch (e) {
-      notifyError(e);
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <ScreenScaffold title="Catégories" back="/settings" actions={<Button icon={<Plus size={20} />} onClick={() => setEditing({ name: "" })}>Nouvelle</Button>}>
-      {!data ? (
-        <Loading />
+    <div className="page">
+      <PageHead title="Catégories" text="Les groupes pour ranger les articles." back={{ href: "/settings", label: "Paramètres" }}>
+        {canEdit && <Button icon={<Plus size={20} aria-hidden />} onClick={() => setDraft({ name: "", isActive: true })}>Nouvelle catégorie</Button>}
+      </PageHead>
+      {categories.error || !categories.data ? (
+        <Waiting of={categories} />
       ) : (
-        <SectionCard>
-          {data.length === 0 && <span className="muted">Aucune catégorie.</span>}
-          <div className="list">
-            {data.map((c) => (
-              <div key={c.id} className="list-item">
-                <button className="grow btn-text" style={{ textAlign: "left", border: 0, background: "none" }} onClick={() => setEditing({ id: c.id, name: c.name })}>
-                  <div className="list-title">{c.name}</div>
-                  <div className="list-sub">{c.articleCount} article(s) actif(s){c.isActive ? "" : " · désactivée"}</div>
-                </button>
-                <Switch label="Active" checked={c.isActive} onChange={(v) => toggle(c, v)} />
-              </div>
-            ))}
-          </div>
-        </SectionCard>
+        <div className="card table-card">
+          <table className="table" style={{ minWidth: 560 }}>
+            <thead>
+              <tr><th scope="col" style={{ width: "45%" }}>Nom</th><th scope="col">Articles</th><th scope="col">État</th><th scope="col"><span className="sr-only">Changer</span></th></tr>
+            </thead>
+            <tbody>
+              {categories.data.map((c) => (
+                <tr key={c.id} className={c.isActive ? "" : "off"}>
+                  <th scope="row" className="name">{c.name}</th>
+                  <td>{c.articleCount}</td>
+                  <td>{c.isActive ? <Tag tone="ok">Utilisée</Tag> : <Tag tone="grey">Cachée</Tag>}</td>
+                  <td className="act">
+                    {canEdit && <Button variant="secondary" size="small" icon={<Pencil size={18} aria-hidden />} onClick={() => setDraft({ id: c.id, name: c.name, isActive: c.isActive })} label={`Modifier ${c.name}`}>Modifier</Button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {categories.data.length === 0 && <p className="empty">Il n&apos;y a pas encore de catégorie.</p>}
+        </div>
       )}
-      <ConfirmDialog open={!!editing} title={editing?.id ? "Renommer la catégorie" : "Nouvelle catégorie"} confirmLabel="Enregistrer" onConfirm={save} onCancel={() => setEditing(null)}>
-        <TextField label="Nom" value={editing?.name ?? ""} onChange={(v) => setEditing((e) => (e ? { ...e, name: v } : e))} autoFocus />
-      </ConfirmDialog>
-    </ScreenScaffold>
+      {draft && (
+        <Dialog title={draft.id ? "Modifier la catégorie" : "Nouvelle catégorie"} closeLabel="Retour" onClose={() => setDraft(null)} confirm={{ label: "Enregistrer", onClick: save, disabled: busy || !draft.name.trim() }}>
+          <Field label="Nom"><input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} maxLength={60} /></Field>
+          {draft.id && (
+            <label className="check"><input type="checkbox" checked={draft.isActive} onChange={(e) => setDraft({ ...draft, isActive: e.target.checked })} />On peut choisir cette catégorie pour un article</label>
+          )}
+        </Dialog>
+      )}
+    </div>
   );
 }

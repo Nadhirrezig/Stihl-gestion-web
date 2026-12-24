@@ -1,80 +1,59 @@
 "use client";
 
-import { Plus, X } from "lucide-react";
+import { Archive, ArchiveRestore, Plus, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Button, ConfirmDialog, MessageBanner, ScanInput, ScreenScaffold, SectionCard, Select, TextField } from "@/components/ui";
+import { Button, Dialog, Field, Message, PageHead, Waiting } from "@/components/ui";
 import { api, newKey } from "@/lib/api";
+import { plural } from "@/lib/format";
 import { useApi, useSession } from "@/lib/session";
 import type { Article, Category } from "@/lib/types";
 
+/** Même règle que le serveur : espaces et majuscules ne comptent pas dans un code. */
 const normalize = (raw: string) => raw.replace(/[\u0000-\u001f\u007f-\u009f\s]/g, "").toUpperCase();
 
 /**
- * Création / modification d'un article (ArticleFormScreen.kt).
- * Création : stock de départ = nombre de n° de série scannés (un mouvement « Stock initial » par unité).
- * Modification : informations descriptives uniquement, la quantité ne change jamais ici.
+ * Création ou modification d'un article.
+ * Création : le stock de départ est le nombre de numéros de série saisis.
+ * Modification : nom, catégorie, alerte, code-barres, archivage. La quantité ne change jamais ici.
  */
-export function ArticleForm({ articleId, initialBarcode }: { articleId?: number; initialBarcode?: string }) {
+export function ArticleForm({ articleId }: { articleId?: number }) {
   const router = useRouter();
   const { can, notify, notifyError } = useSession();
   const editing = articleId != null;
   const existing = useApi<Article>(editing ? `/articles/${articleId}` : null);
   const categories = useApi<Category[]>("/categories?includeInactive=false");
-  const [designation, setDesignation] = useState("");
+  const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [minimum, setMinimum] = useState("0");
-  const [barcode, setBarcode] = useState(initialBarcode ?? "");
+  const [barcode, setBarcode] = useState("");
+  const [serial, setSerial] = useState("");
   const [serials, setSerials] = useState<string[]>([]);
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [newCategory, setNewCategory] = useState<string | null>(null);
+  const [asking, setAsking] = useState<"archive" | "barcode" | null>(null);
   // Création rejouable sans doublon (double clic, réseau coupé pendant l'envoi).
   const [clientUuid] = useState(newKey);
 
+  const a = existing.data;
+  const loadedId = a?.id;
   useEffect(() => {
-    const a = existing.data;
+    // Une seule fois : ajouter un code-barres relit la fiche sans effacer la saisie en cours.
     if (!a) return;
-    setDesignation(a.designation);
+    setName(a.designation);
     setCategoryId(a.categoryId ? String(a.categoryId) : "");
     setMinimum(String(a.minimumQuantity));
-  }, [existing.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedId]);
 
-  const addSerial = (code: string) => {
-    const n = normalize(code);
-    if (!n) return;
-    if (barcode && n === normalize(barcode)) {
-      setWarning(`« ${code} » est le code-barres de l'article : ce n'est pas un n° de série.`);
-      return;
-    }
-    if (serials.some((s) => normalize(s) === n)) {
-      setWarning(`N° ${code} déjà scanné : non compté.`);
-      return;
-    }
-    setWarning(null);
-    setSerials((list) => [...list, code]);
-  };
+  const back = editing ? `/articles?article=${articleId}` : "/articles";
+  const canEdit = can("MANAGE_ARTICLES");
 
-  const save = async () => {
-    const min = Number(minimum);
-    if (!Number.isInteger(min) || min < 0) {
-      notify("Le stock minimum doit être un nombre entier positif ou nul.", true);
-      return;
-    }
+  const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
     try {
-      const body = { designation, categoryId: categoryId ? Number(categoryId) : null, minimumQuantity: min };
-      if (editing) {
-        await api(`/articles/${articleId}`, { method: "PATCH", body });
-        notify("Article modifié.");
-        router.replace(`/articles/${articleId}`);
-      } else {
-        const created = await api<{ id: number; reference: string }>("/articles", {
-          body: { ...body, barcode: barcode || null, serialNumbers: serials, clientUuid },
-        });
-        notify(`Article ${created.reference} créé.`);
-        router.replace(`/articles/${created.id}`);
-      }
+      await work();
     } catch (e) {
       notifyError(e);
     } finally {
@@ -82,67 +61,219 @@ export function ArticleForm({ articleId, initialBarcode }: { articleId?: number;
     }
   };
 
-  const createCategory = async () => {
-    if (!newCategory?.trim()) return;
-    try {
+  const addSerial = () => {
+    const code = serial.trim();
+    const n = normalize(code);
+    if (!n) return;
+    setSerial("");
+    if (barcode && n === normalize(barcode)) return setWarning(`« ${code} » est le code-barres de l'article, pas un numéro de série.`);
+    if (serials.some((s) => normalize(s) === n)) return setWarning(`« ${code} » est déjà dans la liste.`);
+    setWarning(null);
+    setSerials((list) => [...list, code]);
+  };
+
+  const save = () =>
+    run(async () => {
+      const min = Number(minimum || "0");
+      const body = { designation: name, categoryId: categoryId ? Number(categoryId) : null, minimumQuantity: min };
+      if (editing) {
+        await api(`/articles/${articleId}`, { method: "PATCH", body });
+        notify("Article enregistré.");
+        router.push(back);
+      } else {
+        const created = await api<{ id: number; reference: string }>("/articles", {
+          body: { ...body, barcode: barcode.trim() || null, serialNumbers: serials, clientUuid },
+        });
+        notify(`Article ${created.reference} créé.`);
+        router.push(`/articles?article=${created.id}`);
+      }
+    });
+
+  const addBarcode = () =>
+    run(async () => {
+      await api(`/articles/${articleId}/barcode`, { body: { value: barcode } });
+      setBarcode("");
+      notify("Code-barres ajouté.");
+      await existing.reload();
+    });
+
+  const removeBarcode = () =>
+    run(async () => {
+      setAsking(null);
+      await api(`/barcodes/${a?.barcodeId}`, { method: "DELETE" });
+      notify("Code-barres retiré.");
+      await existing.reload();
+    });
+
+  const archive = (archived: boolean) =>
+    run(async () => {
+      setAsking(null);
+      await api(`/articles/${articleId}/archive`, { body: { archived } });
+      notify(archived ? "Article archivé." : "Article remis dans la liste.");
+      await existing.reload();
+    });
+
+  const createCategory = () =>
+    run(async () => {
       const { id } = await api<{ id: number }>("/categories", { body: { name: newCategory } });
       await categories.reload();
       setCategoryId(String(id));
       setNewCategory(null);
-    } catch (e) {
-      notifyError(e);
-    }
-  };
+    });
+
+  if (!canEdit && !(editing && can("ARCHIVE_ARTICLES"))) {
+    return (
+      <div className="page page-narrow">
+        <PageHead title={editing ? "Modifier l'article" : "Nouvel article"} back={{ href: back, label: "Articles" }} />
+        <Message kind="error">Votre compte ne permet pas de modifier les articles. Demandez à l&apos;administrateur.</Message>
+      </div>
+    );
+  }
 
   return (
-    <ScreenScaffold title={editing ? "Modifier l'article" : "Nouvel article"} subtitle={existing.data?.reference} back>
-      <SectionCard title="Informations">
-        <TextField label="Désignation *" value={designation} onChange={setDesignation} autoFocus />
-        <div className="row" style={{ alignItems: "flex-end" }}>
-          <div className="grow">
-            <Select label="Catégorie (facultative)" value={categoryId} onChange={setCategoryId}>
-              <option value="">Aucune</option>
-              {categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </Select>
-          </div>
-          {can("MANAGE_CATEGORIES") && <Button variant="text" icon={<Plus size={18} />} onClick={() => setNewCategory("")}>Nouvelle</Button>}
-        </div>
-        <TextField label="Stock minimum (seuil d'alerte)" value={minimum} onChange={setMinimum} inputMode="numeric" />
-      </SectionCard>
-
-      {!editing && (
+    <div className="page page-narrow">
+      <PageHead title={editing ? "Modifier l'article" : "Nouvel article"} text={a?.reference} back={{ href: back, label: "Articles" }} />
+      {editing && (existing.error || !a) ? (
+        <Waiting of={existing} />
+      ) : (
         <>
-          <SectionCard title="Stock de départ">
-            <span>Le stock de départ est le nombre de n° de série scannés ci-dessous : <b>{serials.length}</b>.</span>
-          </SectionCard>
-          <SectionCard title="1. Code-barres de l'article">
-            <TextField label="Code-barres (facultatif)" value={barcode} onChange={setBarcode} />
-            <span className="muted">Un seul code-barres par article : il identifie l&apos;article, pas l&apos;unité.</span>
-          </SectionCard>
-          <SectionCard title="2. N° de série des unités en stock">
-            <ScanInput label="Scanner le n° de série de chaque unité" onScan={addSerial} autoFocus={false} />
-            {warning && <MessageBanner kind="WARNING" text={warning} />}
-            <div className="row">
-              {serials.map((s, i) => (
-                <span key={s} className="chip chip-on row" style={{ gap: 6 }}>
-                  <span className="mono">{s}</span>
-                  <button className="icon-btn" style={{ width: 24, height: 24 }} aria-label={`Retirer ${s}`} onClick={() => setSerials((l) => l.filter((_, j) => j !== i))}>
-                    <X size={16} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          </SectionCard>
+          {canEdit && (
+            <section className="card card-pad">
+              <Field label="Nom de l'article">
+                <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus={!editing} />
+              </Field>
+              <div className="with-btn">
+                <Field label="Catégorie">
+                  <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+                    <option value="">Sans catégorie</option>
+                    {/* Une catégorie désactivée reste affichée sur l'article qui l'a déjà. */}
+                    {a?.categoryId && !categories.data?.some((c) => c.id === a.categoryId) && <option value={a.categoryId}>{a.categoryName}</option>}
+                    {categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </Field>
+                {can("MANAGE_CATEGORIES") && <Button variant="secondary" icon={<Plus size={20} aria-hidden />} onClick={() => setNewCategory("")}>Nouvelle catégorie</Button>}
+              </div>
+              <Field label="Alerte à partir de" help="Quand il reste ce nombre ou moins, l'article passe dans « Bientôt fini ».">
+                <input value={minimum} onChange={(e) => setMinimum(e.target.value.replace(/\D/g, "").slice(0, 7))} inputMode="numeric" style={{ maxWidth: 160 }} />
+              </Field>
+              {editing && (
+                <div className="row">
+                  <Button onClick={save} disabled={busy || !name.trim()}>Enregistrer</Button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {!editing && (
+            <>
+              <section className="card card-pad">
+                <h2>Code-barres</h2>
+                <Field label="Code-barres de l'article (facultatif)" help="Le même code pour toutes les pièces de cet article. Vous pouvez aussi l'ajouter plus tard.">
+                  <input value={barcode} onChange={(e) => setBarcode(e.target.value)} maxLength={64} autoComplete="off" spellCheck={false} />
+                </Field>
+              </section>
+              <section className="card card-pad">
+                <h2>Pièces déjà en stock</h2>
+                <p>Chaque pièce a son numéro de série. Tapez un numéro, puis Ajouter. Vous pouvez aussi le faire plus tard avec la tablette.</p>
+                <div className="with-btn">
+                  <Field label="Numéro de série">
+                    <input
+                      value={serial}
+                      onChange={(e) => setSerial(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") addSerial();
+                      }}
+                      maxLength={64}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </Field>
+                  <Button variant="secondary" icon={<Plus size={20} aria-hidden />} onClick={addSerial} disabled={!serial.trim()}>Ajouter</Button>
+                </div>
+                {warning && <Message kind="warning">{warning}</Message>}
+                {serials.length > 0 && (
+                  <div className="serials">
+                    {serials.map((s) => (
+                      <span key={s} className="chip">
+                        {s}
+                        <button type="button" aria-label={`Retirer ${s}`} onClick={() => setSerials((l) => l.filter((x) => x !== s))}><X size={18} aria-hidden /></button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <p><b>Stock de départ : {plural(serials.length, "pièce", "pièces")}</b></p>
+              </section>
+              <div className="row">
+                <Button size="big" onClick={save} disabled={busy || !name.trim()}>Créer l&apos;article</Button>
+              </div>
+            </>
+          )}
+
+          {editing && a && canEdit && (
+            <section className="card card-pad">
+              <h2>Code-barres</h2>
+              {a.barcode ? (
+                <div className="row">
+                  <span className="grow" style={{ fontSize: 20, fontWeight: 700 }}>{a.barcode}</span>
+                  <Button variant="danger" icon={<Trash2 size={20} aria-hidden />} onClick={() => setAsking("barcode")} disabled={busy}>Retirer</Button>
+                </div>
+              ) : (
+                <div className="with-btn">
+                  <Field label="Cet article n'a pas de code-barres">
+                    <input
+                      value={barcode}
+                      onChange={(e) => setBarcode(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && barcode.trim() && !busy) void addBarcode();
+                      }}
+                      maxLength={64}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </Field>
+                  <Button variant="secondary" onClick={addBarcode} disabled={busy || !barcode.trim()}>Ajouter</Button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {editing && a && can("ARCHIVE_ARTICLES") && (
+            <section className="card card-pad">
+              <h2>{a.isActive ? "Vous n'utilisez plus cet article ?" : "Cet article est archivé"}</h2>
+              <p>
+                {!a.isActive
+                  ? "Il n'est plus dans la liste ni dans les inventaires."
+                  : a.currentQuantity > 0
+                    ? `Il reste ${plural(a.currentQuantity, "pièce", "pièces")} en stock. On peut archiver un article seulement quand son stock est à 0.`
+                    : "Archivez-le : il quitte la liste, mais rien n'est effacé."}
+              </p>
+              <div className="row">
+                {a.isActive ? (
+                  <Button variant="secondary" icon={<Archive size={20} aria-hidden />} onClick={() => setAsking("archive")} disabled={busy || a.currentQuantity > 0}>Archiver</Button>
+                ) : (
+                  <Button variant="secondary" icon={<ArchiveRestore size={20} aria-hidden />} onClick={() => archive(false)} disabled={busy}>Remettre dans la liste</Button>
+                )}
+              </div>
+            </section>
+          )}
         </>
       )}
 
-      <Button onClick={save} disabled={busy || !designation.trim()} className="btn-block">
-        {editing ? "Enregistrer" : `Créer l'article (${serials.length} en stock)`}
-      </Button>
-
-      <ConfirmDialog open={newCategory != null} title="Nouvelle catégorie" confirmLabel="Créer" onConfirm={createCategory} onCancel={() => setNewCategory(null)}>
-        <TextField label="Nom" value={newCategory ?? ""} onChange={setNewCategory} autoFocus />
-      </ConfirmDialog>
-    </ScreenScaffold>
+      {newCategory != null && (
+        <Dialog title="Nouvelle catégorie" closeLabel="Retour" onClose={() => setNewCategory(null)} confirm={{ label: "Créer", onClick: createCategory, disabled: busy || !newCategory.trim() }}>
+          <Field label="Nom"><input value={newCategory} onChange={(e) => setNewCategory(e.target.value)} maxLength={60} /></Field>
+        </Dialog>
+      )}
+      {asking === "archive" && (
+        <Dialog title="Archiver cet article ?" onClose={() => setAsking(null)} confirm={{ label: "Oui, archiver", onClick: () => archive(true) }}>
+          <p>Il quitte la liste et les inventaires. Rien n&apos;est effacé : vous pourrez le remettre.</p>
+        </Dialog>
+      )}
+      {asking === "barcode" && (
+        <Dialog title="Retirer ce code-barres ?" onClose={() => setAsking(null)} confirm={{ label: "Oui, retirer", onClick: removeBarcode, danger: true }}>
+          <p>La tablette ne reconnaîtra plus le code <b>{a?.barcode}</b>.</p>
+        </Dialog>
+      )}
+    </div>
   );
 }

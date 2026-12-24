@@ -143,7 +143,14 @@ export async function registerRoutes(app: FastifyInstance) {
 
     // ---- Articles
     api.get("/api/articles", async (req) => {
-      const q = z.object({ q: z.string().optional(), includeArchived: bool.optional(), categoryId: optionalId }).parse(req.query);
+      const q = z
+        .object({
+          q: z.string().optional(),
+          includeArchived: bool.optional(),
+          categoryId: optionalId,
+          limit: z.coerce.number().int().min(1).max(10_000).optional(),
+        })
+        .parse(req.query);
       return articles.listArticles(q);
     });
     api.get("/api/articles/:id", async (req) => articles.getArticle(params(req).id));
@@ -235,7 +242,10 @@ export async function registerRoutes(app: FastifyInstance) {
     api.get("/api/integrity", async () => ({ issues: await ledger.reconcile() }));
 
     // ---- Inventaire
-    api.get("/api/inventory/sessions", async () => inventory.listSessions());
+    api.get("/api/inventory/sessions", async (req) => {
+      const q = z.object({ counts: bool.optional() }).parse(req.query);
+      return q.counts ? inventory.listSessionsWithCounts() : inventory.listSessions();
+    });
     api.get("/api/inventory/active", async () => ({ session: await inventory.activeSession() }));
     api.post("/api/inventory/sessions", async (req, reply) => {
       const body = z.object({ notes: z.string().nullable().optional() }).parse(req.body ?? {});
