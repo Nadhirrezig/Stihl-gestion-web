@@ -1,0 +1,58 @@
+# Gestion Inventaire — serveur central (Docker) et interface web
+
+Un seul serveur pour tout le monde : le **site web** (Next.js) et l'**application Android** existante
+s'y connectent. Les utilisateurs, rôles, articles, mouvements et inventaires vivent sur le serveur.
+
+```
+ Navigateur ──► web (Next.js, :3000) ──┐
+                                       ├──► api (Node/Fastify, :4000) ──► db (PostgreSQL 16)
+ Tablette Android ─────────────────────┘
+                                         sage-connector/ (vide, non branché)
+```
+
+| Dossier | Rôle |
+|---|---|
+| `api/` | API REST : toutes les règles métier et tous les droits. Schéma : `api/src/db/migrations/001_init.sql` |
+| `web/` | Interface web, mêmes écrans et mêmes libellés que l'application Android |
+| `sage-connector/` | Emplacement réservé pour l'export vers Sage ERP (vide, méthode à confirmer) |
+| `docs/` | Contrat de synchronisation pour l'application Android |
+
+## Démarrer
+
+```bash
+cp .env.example .env        # changez POSTGRES_PASSWORD et JWT_SECRET
+docker compose up -d --build
+```
+
+- Web : `http://<serveur>:3000`. Premier lancement : compte **Administrateur**, code PIN provisoire **0000**, à changer tout de suite.
+- API pour les tablettes : `http://<serveur>:4000/api` (santé : `/api/health`).
+- Les données sont dans le volume Docker `db-data`.
+
+## Règles reprises de l'application Android (schéma v3)
+
+- Connexion : toucher son nom, code PIN de 4 à 6 chiffres ; 5 codes faux → compte bloqué 30 s. Empreinte PBKDF2 **identique** à la tablette (testé).
+- Rôles : Administrateur (tout, non modifiable), Responsable, Opérateur, + rôles personnalisés, un interrupteur par droit (9 droits). L'interface masque, **le serveur refuse**.
+- Registre des mouvements **immuable** (correction = contrepassation), stock **jamais négatif**, articles **jamais supprimés** (archivage).
+  Ces règles sont aussi appliquées par PostgreSQL (contraintes et déclencheurs).
+- Suivi à l'unité par n° de série ; un seul code-barres par article ; références `ART-000001` / `INV-00001` attribuées **par le serveur**.
+- Clés d'idempotence (UUID) sur mouvements, contrepassations et scans : un renvoi ne crée jamais de doublon.
+- **Un seul inventaire ouvert** à la fois ; il bloque entrées et sorties pour tous les utilisateurs.
+
+## Plusieurs utilisateurs en même temps
+
+Les écritures sont courtes et exécutées l'une après l'autre (verrou PostgreSQL) : deux personnes ne peuvent pas
+sortir la même unité, ni ouvrir un inventaire pendant qu'un mouvement s'enregistre.
+
+## Application Android : en ligne d'abord
+
+L'application appelle directement l'API. Le mode hors ligne n'est qu'un secours : voir [docs/sync.md](docs/sync.md)
+(identifiants temporaires, `POST /api/sync/push`, `GET /api/sync/pull`).
+
+## Développement
+
+```bash
+# PostgreSQL local, puis :
+cd api && npm install && DATABASE_URL=postgres://… npm run dev     # :4000
+cd web && npm install && API_URL=http://localhost:4000 npm run dev # :3000
+cd api && DATABASE_URL=postgres://…/base_jetable npm test         # vide la base !
+```
