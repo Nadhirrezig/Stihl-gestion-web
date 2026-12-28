@@ -54,6 +54,9 @@ Il ajoute seulement les articles dont la Ref° n'existe pas encore : rien n'est 
 
 - Le site est écrit avec des mots simples : « Bientôt fini », « Plus de stock », « Il manque 2 », « Annuler ».
 - **Imprimer** et **Exporter (Excel)** donnent exactement les lignes affichées, avec la recherche et le filtre choisis.
+- **Codes-barres (CSV)**, page Articles : fichier à importer à la main dans le logiciel de gestion (format « MAJ ARTICLES CODE BARRE »).
+  Une ligne par article actif qui a un code-barres, sans titres, UTF-8 : `Ref°;nom;catégorie;code-barres`.
+  La recherche et le filtre ne comptent pas ; un article sans Ref° ou sans catégorie est laissé de côté et signalé.
 - Les fichiers Excel et les feuilles A4 sont faits par le navigateur : rien à installer sur le serveur.
 
 ## Facture achat : entrée en stock avec un document

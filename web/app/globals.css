@@ -222,6 +222,7 @@ legend { padding: 0 0 10px; font-weight: 700; font-size: 17px; }
 .dialog-back { position: fixed; inset: 0; z-index: 30; background: rgb(20 20 20 / 60%); display: flex; align-items: flex-start; justify-content: center; padding: 24px; overflow-y: auto; }
 .dialog { margin: auto; background: var(--white); border-radius: 16px; padding: 30px; width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 20px; font-size: 17px; }
 .dialog h2 { font-size: 25px; }
+.left-out { margin: 0; padding-left: 22px; max-height: 220px; overflow-y: auto; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
 .dialog-actions .btn { min-height: 54px; }
 

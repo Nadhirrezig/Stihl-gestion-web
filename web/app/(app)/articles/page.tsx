@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { ArticlePanel } from "@/components/ArticlePanel";
+import { BarcodeCsvButton } from "@/components/BarcodeCsv";
 import { ExportButtons, type SheetColumn } from "@/components/Export";
 import { LinkButton, PageHead, SearchBox, STOCK_WORDS, StockTag, Tabs, useMore, Waiting } from "@/components/ui";
 import { searchable } from "@/lib/format";
@@ -104,6 +105,7 @@ function Articles() {
     <div className="page">
       <PageHead title="Articles">
         <ExportButtons title="Liste des articles" detail={detail} file="articles" columns={COLUMNS} rows={rows} />
+        <BarcodeCsvButton articles={articles.data} />
         {can("MANAGE_ARTICLES") && <LinkButton href="/articles/new" icon={<Plus size={20} aria-hidden />}>Nouvel article</LinkButton>}
       </PageHead>
       <div className="filters">

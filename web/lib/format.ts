@@ -10,6 +10,12 @@ export const formatNumber = (n: number) => number.format(n);
 export const formatSigned = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
 export const plural = (n: number, one: string, many: string) => `${formatNumber(n)} ${n > 1 ? many : one}`;
 
+/** Date du jour dans un nom de fichier : 2026-12-31. */
+export const fileDate = () => {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+};
+
 /** Sous le nom d'un article : sa Ref° (si elle existe), puis son numéro ART-000001. */
 export const refs = (productRef: string | null | undefined, reference: string) => (productRef ? `${productRef} · ${reference}` : reference);
 

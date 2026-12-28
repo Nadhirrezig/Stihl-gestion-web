@@ -1,13 +1,9 @@
 import writeExcelFile from "write-excel-file/browser";
 import type { SheetColumn } from "@/components/Export";
+import { fileDate } from "@/lib/format";
 
 /** Excel garde une date sans fuseau : on lui donne l'heure affichée à l'écran. */
 const wallClock = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
-
-const today = () => {
-  const d = new Date();
-  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
-};
 
 /** Fichier .xlsx : une feuille, titres en gras qui restent visibles, nombres et dates utilisables dans Excel. */
 export async function downloadExcel<T>(file: string, sheet: string, columns: SheetColumn<T>[], rows: T[]) {
@@ -23,5 +19,5 @@ export async function downloadExcel<T>(file: string, sheet: string, columns: She
   );
   // Excel refuse ces caractères et plus de 31 lettres dans le nom d'une feuille.
   const name = sheet.replace(/[\\/?*[\]:]/g, " ").slice(0, 31);
-  await writeExcelFile([head, ...body], { sheet: name, columns: columns.map((c) => ({ width: c.width })), stickyRowsCount: 1 }).toFile(`${file}-${today()}.xlsx`);
+  await writeExcelFile([head, ...body], { sheet: name, columns: columns.map((c) => ({ width: c.width })), stickyRowsCount: 1 }).toFile(`${file}-${fileDate()}.xlsx`);
 }
